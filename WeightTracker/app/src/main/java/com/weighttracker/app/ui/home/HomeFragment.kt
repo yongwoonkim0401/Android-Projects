@@ -279,8 +279,13 @@ class HomeFragment : Fragment() {
             LocalDate.parse(it.date, dateFmt).year == year
         }
         binding.tvYearChartLabel.text = "년별 (${year}년, 터치하면 월별 갱신)"
-        // 기준일에 마커 복원, 목표값 중심 Y축
-        drawChart(binding.chartYear, yearFiltered, globalMin, globalMax, goal, labelCount = 3, tickFmt = tickMmDdFmt, highlightDate = anchor, centerOnGoal = true)
+
+        // 년별/월별 그래프에서 목표선이 같은 높이에 오도록 Y축 범위를 하나로 공유.
+        // 해당 연도 데이터와 목표값을 모두 포함하므로 월별 데이터도 항상 이 범위 안에 들어옴.
+        val periodRange = computeAxisRange(yearFiltered, goal)
+
+        // 기준일에 마커 복원
+        drawChart(binding.chartYear, yearFiltered, globalMin, globalMax, goal, labelCount = 3, tickFmt = tickMmDdFmt, highlightDate = anchor, axisRange = periodRange)
 
         // 년별 그래프 터치 → 해당 월의 데이터를 월별 그래프에 표시
         binding.chartYear.isHighlightPerTapEnabled = true
@@ -290,30 +295,44 @@ class HomeFragment : Fragment() {
                 val epochDay = e?.x?.let { Math.round(it).toLong() } ?: return
                 val touched = LocalDate.ofEpochDay(epochDay)
                 monthAnchorDate = touched.format(dateFmt)
-                updateMonthChart(YearMonth.from(touched), sorted, globalMin, globalMax, goal)
+                updateMonthChart(YearMonth.from(touched), sorted, globalMin, globalMax, goal, periodRange)
             }
             override fun onNothingSelected() {}
         })
 
         // 기본 월: anchor가 속한 달, 마커는 기준일에 복원
         monthAnchorDate = anchor
-        updateMonthChart(YearMonth.from(anchorDay), sorted, globalMin, globalMax, goal)
+        updateMonthChart(YearMonth.from(anchorDay), sorted, globalMin, globalMax, goal, periodRange)
     }
 
-    /** 지정한 연월(1일~말일)의 데이터를 월별 그래프에 표시 */
+    /**
+     * 구간 데이터와 목표값을 모두 포함하는 Y축 범위(최소, 최대).
+     * 데이터가 없으면 null.
+     */
+    private fun computeAxisRange(entries: List<WeightEntry>, goal: Float?): Pair<Float, Float>? {
+        val values = entries.map { it.weight } + listOfNotNull(goal)
+        if (values.isEmpty()) return null
+        val min = values.min()
+        val max = values.max()
+        val pad = ((max - min) * 0.1f).coerceAtLeast(0.5f)
+        return Pair(min - pad, max + pad)
+    }
+
+    /** 지정한 연월(1일~말일)의 데이터를 월별 그래프에 표시 (Y축은 년별 그래프와 공유) */
     private fun updateMonthChart(
         month: YearMonth,
         sorted: List<WeightEntry>,
         globalMin: Float?,
         globalMax: Float?,
-        goal: Float?
+        goal: Float?,
+        axisRange: Pair<Float, Float>?
     ) {
         val monthFiltered = sorted.filter {
             YearMonth.from(LocalDate.parse(it.date, dateFmt)) == month
         }
         binding.tvMonthChartLabel.text = "월별 (${month.year}.${"%02d".format(month.monthValue)})"
-        // 마지막 선택 날짜에 마커 복원, 목표값 중심 Y축
-        drawChart(binding.chartMonth, monthFiltered, globalMin, globalMax, goal, labelCount = 3, tickFmt = tickMmDdFmt, highlightDate = monthAnchorDate, centerOnGoal = true)
+        // 마지막 선택 날짜에 마커 복원
+        drawChart(binding.chartMonth, monthFiltered, globalMin, globalMax, goal, labelCount = 3, tickFmt = tickMmDdFmt, highlightDate = monthAnchorDate, axisRange = axisRange)
     }
 
     private fun drawChart(
@@ -326,7 +345,7 @@ class HomeFragment : Fragment() {
         tickFmt: DateTimeFormatter = shortFmt,
         zoomableX: Boolean = false,
         highlightDate: String? = null,
-        centerOnGoal: Boolean = false
+        axisRange: Pair<Float, Float>? = null
     ) {
         if (filtered.isEmpty()) {
             chart.clear()
@@ -397,12 +416,10 @@ class HomeFragment : Fragment() {
             }
             axisRight.isEnabled = false
             axisLeft.apply {
-                if (centerOnGoal && goal != null) {
-                    // 목표값을 Y축 중앙에 두고, 이 구간 데이터의 목표 대비 최대 편차로 대칭 범위 설정
-                    val maxDev = entries.map { kotlin.math.abs(it.y - goal) }.maxOrNull() ?: 0f
-                    val half = (maxDev * 1.1f).coerceAtLeast(2f)
-                    axisMinimum = goal - half
-                    axisMaximum = goal + half
+                if (axisRange != null) {
+                    // 호출한 쪽에서 계산한 공유 범위 (년별/월별 그래프가 같은 축을 씀)
+                    axisMinimum = axisRange.first
+                    axisMaximum = axisRange.second
                 } else if (globalMin != null && globalMax != null) {
                     val pad = ((globalMax - globalMin) * 0.1f).coerceAtLeast(2f)
                     axisMinimum = globalMin - pad
