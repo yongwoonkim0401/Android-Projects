@@ -57,7 +57,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fusedClient: FusedLocationProviderClient
 
     private var userHasInteracted = false
-    private var fakeActive = false // master start/stop state
+
+    /** Drag mode (left button): panning the map moves the fake location. */
+    private var dragActive = false
+
+    /** Mock injection runs whenever either mode is on; the two are otherwise independent. */
+    private val injecting: Boolean get() = dragActive || routeActive
 
     // Desired fake state (mirrored to the service, also used for the map/UI)
     private var currentPoint: GeoPoint? = null
@@ -145,10 +150,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Callback from the service after each injected fix (auto-move follows on the map). */
     private fun onServicePush(p: GeoPoint, brng: Float, mv: Boolean) {
-        if (userTouching || !fakeActive) return
+        if (!injecting) return
         currentPoint = p
         bearing = brng
-        if (mv) smoothPanTo(p, MockLocationService.TICK_INTERVAL_MS)
+        // Don't fight the finger: while the user pans, leave the map where they put it.
+        if (mv && !userTouching) smoothPanTo(p, MockLocationService.TICK_INTERVAL_MS)
 
         // The service clears `moving` once it runs off the end of the route.
         if (routeActive && !mv) {
@@ -195,8 +201,9 @@ class MainActivity : AppCompatActivity() {
         // OSM tile servers block generic/"com.example" User-Agents. Use a unique,
         // identifying value so tile requests are not rejected ("Access blocked").
         Configuration.getInstance().userAgentValue = "FakeGPS-ywkim/1.0"
-        // The "Access blocked" notice OSM returns is a real 200-PNG, so osmdroid
-        // caches it like a normal tile. Purge that stale cache once so fresh tiles load.
+        // A rejection notice ("Access blocked", "API Key Required") comes back as a real
+        // 200-PNG, so osmdroid caches it like a normal tile. Purge the cache once per
+        // tile-source change so those stale images don't keep showing.
         clearStaleTileCacheOnce()
 
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -211,15 +218,16 @@ class MainActivity : AppCompatActivity() {
         requestPermissionsIfNeeded()
     }
 
-    /** Deletes the osmdroid tile cache once, to drop stale "Access blocked" images. */
+    /** Deletes the osmdroid tile cache once, to drop stale rejection-notice images. */
     private fun clearStaleTileCacheOnce() {
         val prefs = getSharedPreferences("fakegps", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("tilecache_cleared_v2", false)) return
+        // Bump this key whenever the tile source changes, to evict the previous server's tiles.
+        if (prefs.getBoolean("tilecache_cleared_v3_osm", false)) return
         try {
             val cache = Configuration.getInstance().osmdroidTileCache
             cache?.listFiles()?.forEach { deleteRecursively(it) }
         } catch (_: Exception) {}
-        prefs.edit().putBoolean("tilecache_cleared_v2", true).apply()
+        prefs.edit().putBoolean("tilecache_cleared_v3_osm", true).apply()
     }
 
     private fun deleteRecursively(f: File) {
@@ -229,19 +237,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupMap() {
         map = binding.map
-        // OSM's public tile server blocks third-party apps ("tile usage policy").
-        // Use CARTO's basemap tiles instead (OSM data, no API key, permissive for low volume).
-        val carto = XYTileSource(
-            "CartoVoyager", 0, 20, 256, ".png",
+        // CARTO's basemaps now require an API key and serve an "API Key Required" image
+        // instead of tiles, so use OSM's own tiles. They need no key — only a real,
+        // identifying User-Agent, which is set in onCreate().
+        val osm = XYTileSource(
+            "OSM-Mapnik", 0, 19, 256, ".png",
             arrayOf(
-                "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
-                "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
-                "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
-                "https://d.basemaps.cartocdn.com/rastertiles/voyager/"
+                "https://tile.openstreetmap.org/",
+                "https://a.tile.openstreetmap.org/",
+                "https://b.tile.openstreetmap.org/",
+                "https://c.tile.openstreetmap.org/"
             ),
-            "© OpenStreetMap contributors, © CARTO"
+            "© OpenStreetMap contributors"
         )
-        map.setTileSource(carto)
+        map.setTileSource(osm)
         map.setMultiTouchControls(true)
         map.isTilesScaledToDpi = true
         map.setMinZoomLevel(3.0)
@@ -260,7 +269,8 @@ class MainActivity : AppCompatActivity() {
 
         map.addMapListener(object : MapListener {
             override fun onScroll(event: ScrollEvent?): Boolean {
-                if (userTouching && fakeActive) {
+                // Drag only steers the location when Auto isn't driving it.
+                if (userTouching && dragActive && !routeActive) {
                     val c = map.mapCenter
                     onUserMovedMapTo(GeoPoint(c.latitude, c.longitude))
                 }
@@ -274,11 +284,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupControls() {
-        binding.startStopButton.setOnClickListener {
-            if (fakeActive) stopFake() else startFake()
+        binding.dragToggleButton.setOnClickListener {
+            if (dragActive) stopDrag() else startDrag()
+            updateToggleButtonsUI()
         }
 
-        binding.routeToggleButton.setOnClickListener {
+        binding.autoToggleButton.setOnClickListener {
             if (routeActive) stopRoute() else startRoute()
             updateToggleButtonsUI()
         }
@@ -300,12 +311,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateToggleButtonsUI() {
-        binding.startStopButton.text = if (fakeActive) "ON" else "OFF"
-        binding.startStopButton.backgroundTintList =
-            ColorStateList.valueOf(if (fakeActive) COLOR_ON else COLOR_OFF)
+        binding.dragToggleButton.text = if (dragActive) "Drag ON" else "Drag OFF"
+        binding.dragToggleButton.backgroundTintList =
+            ColorStateList.valueOf(if (dragActive) COLOR_ON else COLOR_OFF)
 
-        binding.routeToggleButton.text = if (routeActive) "ON" else "OFF"
-        binding.routeToggleButton.backgroundTintList =
+        binding.autoToggleButton.text = if (routeActive) "Auto ON" else "Auto OFF"
+        binding.autoToggleButton.backgroundTintList =
             ColorStateList.valueOf(if (routeActive) COLOR_ROUTE_ON else COLOR_OFF)
     }
 
@@ -506,7 +517,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "도로 경로를 계산 중입니다. 잠시 후 다시 시도하세요", Toast.LENGTH_SHORT).show()
             return false
         }
-        if (!fakeActive && !startFake(showToast = false)) return false
+        if (!ensureInjecting()) return false
 
         // Follow the fetched road route if we have one; otherwise fall back to a straight line.
         // Copy it so this run is a distinct instance: the service resumes a route it recognises
@@ -537,8 +548,14 @@ class MainActivity : AppCompatActivity() {
         activeRoutePath = null
         cancelMapPan()
         mockService?.stopMoving()
-        currentPoint?.let { if (fakeActive) mockService?.update(it, 0f, bearing, false) }
-        updateStatus()
+
+        if (dragActive) {
+            // Drag mode stays on: hold the position we stopped at.
+            currentPoint?.let { mockService?.update(it, 0f, bearing, false) }
+            updateStatus()
+        } else {
+            stopInjecting()
+        }
     }
 
     private fun arriveAtRouteEnd(target: GeoPoint) {
@@ -557,12 +574,11 @@ class MainActivity : AppCompatActivity() {
                     userTouching = true
                     userHasInteracted = true
                     movedWhileTouching = false
-                    moving = false
                     cancelMapPan() // hand the map back to the finger immediately
-                    if (routeActive) {
-                        stopRoute()
-                        updateToggleButtonsUI()
-                    }
+                    // While Auto is running the route owns the location: the finger only pans
+                    // the map to look around, and the auto-move keeps going untouched.
+                    if (routeActive) return false
+                    moving = false
                     mockService?.stopMoving()
                     val c = mapView.mapCenter
                     lastCenter = GeoPoint(c.latitude, c.longitude)
@@ -570,10 +586,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     userTouching = false
-                    // Location stays fixed where the finger lifted (no auto-move).
-                    moving = false
-                    speedMps = 0f
-                    currentPoint?.let { if (fakeActive) mockService?.update(it, 0f, bearing, false) }
+                    if (!routeActive) {
+                        // Location stays fixed where the finger lifted.
+                        moving = false
+                        speedMps = 0f
+                        currentPoint?.let { if (dragActive) mockService?.update(it, 0f, bearing, false) }
+                    }
                     updateStatus()
                 }
             }
@@ -583,7 +601,7 @@ class MainActivity : AppCompatActivity() {
 
     /** On each user-driven scroll, the map center (crosshair) becomes the fake fix. */
     private fun onUserMovedMapTo(center: GeoPoint) {
-        if (!fakeActive) return
+        if (!dragActive) return
         val now = SystemClock.elapsedRealtime()
         val dt = ((now - lastMoveTimeMs).coerceAtLeast(1L)) / 1000.0
         val prev = lastCenter
@@ -605,39 +623,54 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Start / stop --------------------------------------------------------
 
-    /** Returns true if fake GPS was started; false if it couldn't (e.g. no permission). */
-    private fun startFake(showToast: Boolean = true): Boolean {
+    /** Starts the foreground service if it isn't running. False if it couldn't (no permission). */
+    private fun ensureInjecting(): Boolean {
         if (!hasLocationPermission()) {
             requestPermissionsIfNeeded()
             return false
         }
-        fakeActive = true
         userHasInteracted = true
-        moving = false
-        speedMps = 0f
-
-        // Begin at the current crosshair (map center)
-        val c = map.mapCenter
-        val center = GeoPoint(c.latitude, c.longitude)
-        currentPoint = center
-        lastCenter = center
-
         ensureServiceBound()
-        mockService?.update(center, 0f, bearing, false)
-
-        updateToggleButtonsUI()
-        updateStatus()
-        if (showToast) {
-            Toast.makeText(this, "Fake GPS 시작 — 지도를 드래그해 위치를 이동하세요", Toast.LENGTH_SHORT).show()
-        }
         return true
     }
 
-    private fun stopFake() {
-        fakeActive = false
+    /** Left button: drag the map to move the fake location. */
+    private fun startDrag(): Boolean {
+        if (!ensureInjecting()) return false
+        dragActive = true
+
+        // Auto-move owns the position while it runs; otherwise start at the crosshair.
+        if (!routeActive) {
+            moving = false
+            speedMps = 0f
+            val c = map.mapCenter
+            val center = GeoPoint(c.latitude, c.longitude)
+            currentPoint = center
+            lastCenter = center
+            mockService?.update(center, 0f, bearing, false)
+        }
+
+        updateStatus()
+        Toast.makeText(this, "드래그 모드 — 지도를 드래그해 위치를 이동하세요", Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    private fun stopDrag() {
+        dragActive = false
+        if (routeActive) {
+            // Auto-move continues; only the drag-to-move behaviour is switched off.
+            updateStatus()
+            Toast.makeText(this, "드래그 모드 해제 — 자동 이동은 계속됩니다", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopInjecting()
+        Toast.makeText(this, "Fake GPS 멈춤 — 실제 위치로 복귀합니다", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Tears the mock down entirely and hands the device back to the real GPS. */
+    private fun stopInjecting() {
         moving = false
         speedMps = 0f
-        routeActive = false
         activeRoutePath = null
         cancelMapPan()
 
@@ -657,7 +690,6 @@ class MainActivity : AppCompatActivity() {
         goToCurrentRealLocation(force = true)
         updateToggleButtonsUI()
         updateStatus()
-        Toast.makeText(this, "Fake GPS 멈춤 — 실제 위치로 복귀합니다", Toast.LENGTH_SHORT).show()
     }
 
     // ---- Startup / current location ---------------------------------------
@@ -744,7 +776,7 @@ class MainActivity : AppCompatActivity() {
         currentPoint = gp
         lastCenter = gp
         // "현재 위치" button while active: snap the fake fix to the real spot too
-        if (force && fakeActive) {
+        if (force && injecting) {
             moving = false
             speedMps = 0f
             mockService?.update(gp, 0f, bearing, false)
@@ -760,23 +792,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatus() {
         val p = currentPoint
-        if (!fakeActive) {
-            binding.statusText.text = "■ 멈춤 · 실제 GPS 사용 중 (스위치 ON으로 시작)"
+        if (!injecting) {
+            binding.statusText.text = "■ 멈춤 · 실제 GPS 사용 중 (Drag 또는 Auto ON으로 시작)"
             if (p != null) {
                 binding.coordText.text = String.format("%.6f, %.6f  (zoom %.1f)", p.latitude, p.longitude, map.zoomLevelDouble)
             }
             return
         }
         val state = when {
-            userTouching -> "드래그 중 (위치 실시간 이동)"
             routeActive -> {
                 val kmh = (speedMps * 3.6f).toInt()
-                "자동 이동 중(경로) · 방위 ${bearing.toInt()}° · $kmh km/h"
+                val panning = if (userTouching) " · 지도 둘러보는 중" else ""
+                "자동 이동 중(경로) · 방위 ${bearing.toInt()}° · $kmh km/h$panning"
             }
-            moving -> {
-                val kmh = (speedMps * 3.6f).toInt()
-                "자동 이동 중 · 방위 ${bearing.toInt()}° · $kmh km/h"
-            }
+            userTouching -> "드래그 중 (위치 실시간 이동)"
             else -> "위치 고정됨 (백그라운드 유지)"
         }
         binding.statusText.text = "● Fake GPS 실행 중: $state"

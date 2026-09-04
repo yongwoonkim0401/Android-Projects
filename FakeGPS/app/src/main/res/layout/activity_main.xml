@@ -36,9 +36,9 @@
         android:paddingBottom="4dp">
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/startStopButton"
+            android:id="@+id/dragToggleButton"
             style="@style/Widget.Material3.Button"
-            android:layout_width="60dp"
+            android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:insetLeft="0dp"
             android:insetRight="0dp"
@@ -46,18 +46,18 @@
             android:insetBottom="0dp"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:textAllCaps="false"
             android:textSize="12sp"
             app:cornerRadius="8dp"
-            android:text="OFF"
-            android:contentDescription="Fake GPS 시작/정지" />
+            android:text="Drag OFF"
+            android:contentDescription="드래그로 위치 이동 시작/정지" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/routeToggleButton"
+            android:id="@+id/autoToggleButton"
             style="@style/Widget.Material3.Button"
-            android:layout_width="60dp"
+            android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:layout_marginStart="6dp"
             android:insetLeft="0dp"
@@ -66,13 +66,13 @@
             android:insetBottom="0dp"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:textAllCaps="false"
             android:textSize="12sp"
             app:cornerRadius="8dp"
-            android:text="OFF"
-            android:contentDescription="자동 이동(경로) 시작/정지" />
+            android:text="Auto OFF"
+            android:contentDescription="경로 자동 이동 시작/정지" />
 
         <View
             android:layout_width="1dp"
