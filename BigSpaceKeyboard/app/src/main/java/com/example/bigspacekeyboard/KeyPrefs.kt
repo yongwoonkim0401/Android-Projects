@@ -20,6 +20,8 @@ object KeyPrefs {
     private const val REPEAT_SPEED = "repeat_speed"
     private const val LONG_PRESS = "long_press_ms"
     private const val SYMBOL_PAGE = "symbol_page"
+    private const val EMOJI_PAGE = "emoji_page"
+    private const val SMS_ASKED = "sms_permission_asked"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -68,7 +70,24 @@ object KeyPrefs {
         prefs(context).edit().putBoolean(HANGUL, layer == Layer.HANGUL).apply()
     }
 
-    /** The palette runs to dozens of pages, so it reopens where it was left. */
+    /** Each palette has a dozen categories, so both reopen where they were left. */
+    fun loadEmojiPage(context: Context) = prefs(context).getInt(EMOJI_PAGE, 0)
+
+    fun saveEmojiPage(context: Context, page: Int) {
+        prefs(context).edit().putInt(EMOJI_PAGE, page).apply()
+    }
+
+    /**
+     * Whether the SMS permission dialog has ever been put up. Android reports "never asked" and
+     * "don't ask again" the same way, so the settings screen has to remember the difference to
+     * know when to send the user to the app info page instead.
+     */
+    fun loadSmsAsked(context: Context) = prefs(context).getBoolean(SMS_ASKED, false)
+
+    fun saveSmsAsked(context: Context) {
+        prefs(context).edit().putBoolean(SMS_ASKED, true).apply()
+    }
+
     fun loadSymbolPage(context: Context) = prefs(context).getInt(SYMBOL_PAGE, 0)
 
     fun saveSymbolPage(context: Context, page: Int) {

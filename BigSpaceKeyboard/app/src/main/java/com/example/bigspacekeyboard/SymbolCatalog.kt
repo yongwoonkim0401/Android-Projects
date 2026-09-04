@@ -63,17 +63,29 @@ object SymbolCatalog {
         "날씨·시간" to "☀🌤⛅🌥☁🌦🌧⛈🌩🌨❄☃⛄🌬💨🌪🌫🌈☂☔💧💦🌊🔥💥⚡🌍🌎🌏🌕🌖🌗🌘🌑🌒🌓🌔🌙🌚🌝🌞🪐⭐🌟💫✨☄🕐🕑🕒🕓🕔🕕🕖🕗🕘🕙🕚🕛",
     )
 
-    @Volatile
-    private var cache: List<Page>? = null
+    /**
+     * 기호와 이모지는 서로 다른 팔레트다. 찾는 방식이 다르기 때문이다 — 기호는 "화살표 어디
+     * 있더라"처럼 종류를 알고 찾아가지만, 이모지는 훑어보다 고른다. 한 팔레트에 23쪽으로
+     * 섞어 두면 이모지를 훑는 동안 기호 12쪽을 넘겨야 한다.
+     */
+    enum class Kind { SYMBOL, EMOJI }
 
-    fun pages(paint: Paint): List<Page> {
-        cache?.let { return it }
-        val built = mutableListOf<Page>()
-        for ((category, source) in CATEGORIES + EMOJI) {
-            val available = codePoints(source).distinct().filter { paint.hasGlyph(it) }
-            if (available.isNotEmpty()) built.add(Page(category, available))
+    @Volatile
+    private var symbolCache: List<Page>? = null
+
+    @Volatile
+    private var emojiCache: List<Page>? = null
+
+    fun pages(paint: Paint, kind: Kind): List<Page> {
+        (if (kind == Kind.SYMBOL) symbolCache else emojiCache)?.let { return it }
+
+        val source = if (kind == Kind.SYMBOL) CATEGORIES else EMOJI
+        val built = source.mapNotNull { (category, text) ->
+            val available = codePoints(text).distinct().filter { paint.hasGlyph(it) }
+            if (available.isEmpty()) null else Page(category, available)
         }
-        cache = built
+
+        if (kind == Kind.SYMBOL) symbolCache = built else emojiCache = built
         return built
     }
 

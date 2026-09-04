@@ -12,14 +12,26 @@ class KeyboardLayoutTest {
 
     private val config = KeyboardConfig()
 
+    /** 툴바를 뺀, 그 레이어가 실제로 그리는 줄들. */
     private fun rows(layer: Layer) =
-        KeyboardLayouts.rowsFor(layer, config, Layer.LETTERS, null)
+        KeyboardLayouts.rowsFor(layer, config, Layer.LETTERS, null).drop(1)
+
+    private fun toolbar(clipboard: CharSequence? = null, code: String? = null) =
+        KeyboardLayouts.rowsFor(
+            Layer.LETTERS, config, Layer.LETTERS, null, clipboard, verificationCode = code
+        ).first()
 
     @Test
-    fun `모든 레이어가 4행 + 스페이스바 행`() {
+    fun `모든 레이어가 툴바 + 4행 + 스페이스바 행`() {
         for (layer in Layer.values()) {
+            val all = KeyboardLayouts.rowsFor(layer, config, Layer.LETTERS, null)
+            assertEquals("$layer 의 줄 수", 6, all.size)
+            assertEquals(
+                "$layer 의 툴바 높이",
+                KeyboardLayouts.TOOLBAR_ROW_WEIGHT, all.first().heightWeight, 0.001f
+            )
+
             val rows = rows(layer)
-            assertEquals("$layer 의 줄 수", 5, rows.size)
             for (index in 0 until 4) {
                 assertEquals("$layer 의 ${index}번째 줄 높이", 1f, rows[index].heightWeight, 0.001f)
             }
@@ -33,9 +45,11 @@ class KeyboardLayoutTest {
     @Test
     fun `글자 줄은 어느 레이어에서나 10칸`() {
         for (layer in Layer.values()) {
-            rows(layer).dropLast(1).forEachIndexed { index, row ->
-                assertEquals("$layer 의 ${index}번째 줄", 10f, row.units, 0.001f)
-            }
+            KeyboardLayouts.rowsFor(layer, config, Layer.LETTERS, null)
+                .dropLast(1)
+                .forEachIndexed { index, row ->
+                    assertEquals("$layer 의 ${index}번째 줄", 10f, row.units, 0.001f)
+                }
         }
     }
 
@@ -80,31 +94,71 @@ class KeyboardLayoutTest {
     }
 
     @Test
-    fun `클립보드가 비면 붙여넣기 줄이 없다`() {
+    fun `툴바는 이모지 · 클립보드 · 설정 순서로 어느 레이어에나 있다`() {
         for (layer in Layer.values()) {
-            assertTrue(rows(layer).none { row -> row.keys.any { it.code == KeyCode.PASTE } })
+            val strip = KeyboardLayouts.rowsFor(layer, config, Layer.LETTERS, null).first()
+            assertEquals(
+                "$layer 의 툴바",
+                listOf(KeyCode.TO_EMOJI, KeyCode.PASTE, KeyCode.SETTINGS),
+                strip.keys.map { it.code },
+            )
         }
     }
 
     @Test
-    fun `클립보드가 있으면 맨 위에 짧은 줄이 붙는다`() {
+    fun `인증번호가 오면 클립보드 자리를 대신 차지한다`() {
+        val strip = toolbar(clipboard = "복사해 둔 글", code = "583920")
+        assertEquals(
+            listOf(KeyCode.TO_EMOJI, KeyCode.PASTE_CODE, KeyCode.SETTINGS),
+            strip.keys.map { it.code },
+        )
+        val paste = strip.keys[1]
+        assertEquals("583920", paste.label)
+        assertEquals(KeyStyle.CODE, paste.style)
+        // Same width either way, so the space bar underneath never moves.
+        assertEquals(toolbar(clipboard = "복사해 둔 글").keys[1].width, paste.width, 0.001f)
+    }
+
+    @Test
+    fun `인증번호가 없으면 평소대로 클립보드가 보인다`() {
+        assertEquals(KeyCode.PASTE, toolbar(clipboard = "복사해 둔 글").keys[1].code)
+    }
+
+    @Test
+    fun `인증번호는 어느 레이어에서나 뜬다`() {
         for (layer in Layer.values()) {
-            val rows = KeyboardLayouts.rowsFor(layer, config, Layer.LETTERS, null, "붙여넣기")
-            assertEquals("$layer 의 줄 수", 6, rows.size)
-            val strip = rows.first()
-            assertEquals(KeyboardLayouts.CLIP_ROW_WEIGHT, strip.heightWeight, 0.001f)
-            assertEquals(1, strip.keys.size)
-            assertEquals(KeyCode.PASTE, strip.keys.first().code)
-            assertEquals("붙여넣기", strip.keys.first().label)
+            val strip = KeyboardLayouts.rowsFor(
+                layer, config, Layer.LETTERS, null, verificationCode = "112233"
+            ).first()
+            assertEquals("$layer 의 인증번호 키", KeyCode.PASTE_CODE, strip.keys[1].code)
         }
+    }
+
+    @Test
+    fun `설정 버튼을 길게 누르면 설정 앱으로 간다`() {
+        val settings = toolbar().keys.first { it.code == KeyCode.SETTINGS }
+        assertEquals(KeyboardLayouts.SETTINGS_ICON, settings.longPress)
+        assertEquals(KeyCode.SETTINGS_APP, settings.longPressCode)
+    }
+
+    @Test
+    fun `클립보드가 비면 붙여넣기 버튼도 비어 있다`() {
+        val paste = toolbar().keys.first { it.code == KeyCode.PASTE }
+        assertEquals("", paste.label)
+    }
+
+    @Test
+    fun `클립보드가 있으면 붙여넣기 버튼에 내용이 보인다`() {
+        val paste = toolbar("붙여넣기").keys.first { it.code == KeyCode.PASTE }
+        assertEquals("붙여넣기", paste.label)
+        // 남는 폭은 전부 미리보기 몫이다
+        assertEquals(7.5f, paste.width, 0.001f)
     }
 
     @Test
     fun `여러 줄 클립보드는 한 줄로 눌러 담는다`() {
-        val rows = KeyboardLayouts.rowsFor(
-            Layer.LETTERS, config, Layer.LETTERS, null, "  첫 줄\n\n둘째   줄\t끝  "
-        )
-        assertEquals("첫 줄 둘째 줄 끝", rows.first().keys.first().label)
+        val paste = toolbar("  첫 줄\n\n둘째   줄\t끝  ").keys.first { it.code == KeyCode.PASTE }
+        assertEquals("첫 줄 둘째 줄 끝", paste.label)
     }
 
     /** 52자 = 6줄짜리 분류. 한 번에 4줄만 보이므로 2줄만큼 스크롤할 수 있다. */
@@ -115,7 +169,7 @@ class KeyboardLayoutTest {
 
     private fun gridLabels(page: SymbolCatalog.Page, scrollRow: Int) =
         KeyboardLayouts.rowsFor(Layer.SYMBOL_PAD, config, Layer.LETTERS, page, null, scrollRow)
-            .dropLast(1)
+            .drop(1).dropLast(1)
             .map { row -> row.keys.joinToString("") { it.label } }
 
     @Test
@@ -144,7 +198,7 @@ class KeyboardLayoutTest {
     fun `분류 끝의 남는 자리는 빈 칸으로 채운다`() {
         val lastGrid = KeyboardLayouts
             .rowsFor(Layer.SYMBOL_PAD, config, Layer.LETTERS, samplePage(), null, 2)
-            .dropLast(1).last()
+            .drop(1).dropLast(1).last()
 
         assertEquals("YZ", lastGrid.keys.joinToString("") { it.label })
         // 남는 자리도 칸은 유지해야 마지막 줄 키가 늘어나지 않는다
@@ -158,9 +212,23 @@ class KeyboardLayoutTest {
             val rows = KeyboardLayouts.rowsFor(
                 Layer.SYMBOL_PAD, config, Layer.LETTERS, samplePage(), null, scrollRow
             )
-            assertEquals(5, rows.size)
+            assertEquals(6, rows.size)
             rows.dropLast(1).forEach { assertEquals(10f, it.units, 0.001f) }
         }
+    }
+
+    @Test
+    fun `이모지 팔레트는 기호 팔레트와 같은 격자를 쓴다`() {
+        val page = samplePage()
+        val symbol = KeyboardLayouts
+            .rowsFor(Layer.SYMBOL_PAD, config, Layer.LETTERS, page, null, 1)
+        val emoji = KeyboardLayouts
+            .rowsFor(Layer.EMOJI_PAD, config, Layer.LETTERS, page, null, 1)
+
+        assertEquals(
+            symbol.map { row -> row.keys.map { it.code } },
+            emoji.map { row -> row.keys.map { it.code } },
+        )
     }
 
     @Test
@@ -176,7 +244,7 @@ class KeyboardLayoutTest {
     fun `설정 한 줄은 이름과 값 그리고 빼기 더하기`() {
         val row = KeyboardLayouts
             .rowsFor(Layer.SETTINGS, config, Layer.LETTERS, null, null, 0, 0)
-            .first()
+            .drop(1).first()
         val spec = KeyboardSettings.SPECS.first()
 
         assertEquals(listOf(spec.name, "−", "+"), row.keys.map { it.label })
@@ -190,7 +258,7 @@ class KeyboardLayoutTest {
     fun `설정 페이지를 넘기면 다음 네 가지가 나온다`() {
         val second = KeyboardLayouts
             .rowsFor(Layer.SETTINGS, config, Layer.LETTERS, null, null, 0, 1)
-            .dropLast(1)
+            .drop(1).dropLast(1)
             .map { it.keys.first().label }
         assertEquals(
             KeyboardSettings.SPECS.drop(KeyboardSettings.ROWS).map { it.name },
@@ -223,19 +291,6 @@ class KeyboardLayoutTest {
         // 0.99 는 눈금이 아니다: 1.00 으로 붙은 뒤 한 칸 올라가야 한다
         val stepped = spec.stepped(config.copy(keyHeightRatio = 0.99f), 1)
         assertEquals(1.05f, stepped.keyHeightRatio, 0.001f)
-    }
-
-    @Test
-    fun `설정으로 가는 길은 모든 레이어의 같은 자리에 있다`() {
-        for (layer in Layer.values()) {
-            val corner = rows(layer).last().keys.first { it.subRow == 1 }
-            assertEquals("$layer 의 왼쪽 아래 힌트", KeyboardLayouts.SETTINGS_HINT, corner.longPress)
-            assertEquals(
-                "$layer 의 왼쪽 아래 길게 누르기",
-                if (layer == Layer.SETTINGS) KeyCode.SETTINGS_APP else KeyCode.SETTINGS,
-                corner.longPressCode,
-            )
-        }
     }
 
     @Test

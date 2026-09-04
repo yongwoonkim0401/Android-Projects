@@ -1,12 +1,18 @@
 package com.example.bigspacekeyboard
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.example.bigspacekeyboard.databinding.ActivityMainBinding
 import kotlin.math.abs
 import kotlin.math.max
@@ -28,6 +34,12 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
     /** How many characters at the cursor are still being composed (0 or 1). */
     private var composingLength = 0
 
+    /** Remembered across launches: the system cannot tell "never asked" from "don't ask again". */
+    private var smsPermissionAsked = false
+
+    private val smsPermissionRequest =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { updateSmsStatus() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -35,6 +47,7 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
 
         // Snap on load so a value saved by an older build lands on one of the current stops.
         config = KeyPrefs.load(this).let { it.copy(hintSizeRatio = snapHint(it.hintSizeRatio)) }
+        smsPermissionAsked = KeyPrefs.loadSmsAsked(this)
 
         binding.testInput.showSoftInputOnFocus = false
         binding.testInput.requestFocus()
@@ -54,6 +67,7 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
         binding.pickButton.setOnClickListener {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
+        binding.smsButton.setOnClickListener { requestSmsPermission() }
         binding.resetButton.setOnClickListener {
             config = KeyboardConfig()
             setUpControls()
@@ -76,6 +90,15 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
         val clip = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.primaryClip
         binding.keyboardPreview.clipboardText = clip?.takeIf { it.itemCount > 0 }
             ?.getItemAt(0)?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        // The real keyboard is not on screen while this one is, so the slot is free to borrow:
+        // a code arriving now shows up on the preview, which is how the feature is tried out.
+        SmsCodeInbox.onChange = { binding.keyboardPreview.verificationCode = SmsCodeInbox.peek(this) }
+        binding.keyboardPreview.verificationCode = SmsCodeInbox.peek(this)
+    }
+
+    override fun onPause() {
+        SmsCodeInbox.onChange = null
+        super.onPause()
     }
 
     // ------------------------------------------------------------- settings
@@ -231,6 +254,61 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
                 else -> R.string.status_ready
             }
         )
+        updateSmsStatus()
+    }
+
+    // ------------------------------------------------------ verification code
+
+    /**
+     * There is no switch for this, only the permission. A switch would be able to say "on" while
+     * Android was refusing to deliver anything, and a setting that lies about whether it works is
+     * worse than no setting: the button below says what the system actually thinks.
+     */
+    private fun updateSmsStatus() {
+        val granted = hasSmsPermission()
+        // "Blocked" is the state where asking again does nothing, so the button has to go
+        // somewhere else — but the two are indistinguishable until the dialog has been shown
+        // once, which is why an ungranted permission still offers the ask first.
+        val blocked = !granted && smsPermissionAsked &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECEIVE_SMS)
+
+        binding.smsStatusText.setText(
+            when {
+                granted -> R.string.status_sms_on
+                blocked -> R.string.status_sms_blocked
+                else -> R.string.status_sms_off
+            }
+        )
+        binding.smsButton.setText(
+            if (granted || blocked) R.string.action_sms_settings else R.string.action_sms_allow
+        )
+        binding.smsHint.text =
+            getString(R.string.hint_sms, (SmsCodeInbox.LIFETIME_MS / 60_000L).toInt())
+    }
+
+    private fun hasSmsPermission() = ContextCompat.checkSelfPermission(
+        this, Manifest.permission.RECEIVE_SMS
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun requestSmsPermission() {
+        if (hasSmsPermission()) return openAppInfo()
+        if (smsPermissionAsked &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECEIVE_SMS)
+        ) {
+            return openAppInfo()
+        }
+        smsPermissionAsked = true
+        KeyPrefs.saveSmsAsked(this)
+        smsPermissionRequest.launch(Manifest.permission.RECEIVE_SMS)
+    }
+
+    private fun openAppInfo() {
+        startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+        )
     }
 
     // ------------------------------------------------- preview keyboard I/O
@@ -272,9 +350,14 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
 
             KeyCode.TO_TEXT -> view.layer = view.textLayer
 
+            KeyCode.TO_EMOJI -> {
+                stopComposing()
+                view.layer = if (view.layer == Layer.EMOJI_PAD) view.textLayer else Layer.EMOJI_PAD
+            }
+
             KeyCode.SETTINGS -> {
                 stopComposing()
-                view.layer = Layer.SETTINGS
+                view.layer = if (view.layer == Layer.SETTINGS) view.textLayer else Layer.SETTINGS
             }
 
             // Already in the settings app — the full list is on the screen above the keyboard.
@@ -288,6 +371,14 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
                 stopComposing()
                 replaceSelection(text.toString())
                 view.clipboardText = null
+            }
+
+            KeyCode.PASTE_CODE -> {
+                val digits = view.verificationCode ?: return
+                stopComposing()
+                replaceSelection(digits)
+                SmsCodeInbox.clear(this)
+                view.verificationCode = null
             }
 
             KeyCode.LANGUAGE -> {

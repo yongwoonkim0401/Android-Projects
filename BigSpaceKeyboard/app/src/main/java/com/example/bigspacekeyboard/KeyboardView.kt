@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -75,7 +76,7 @@ class KeyboardView @JvmOverloads constructor(
             invalidate()
         }
 
-    /** Clipboard text offered on the paste strip. null removes the strip entirely. */
+    /** Clipboard text offered on the toolbar paste button. null leaves the button empty. */
     var clipboardText: CharSequence? = null
         set(value) {
             if (field?.toString() == value?.toString()) return
@@ -85,9 +86,29 @@ class KeyboardView @JvmOverloads constructor(
             invalidate()
         }
 
-    /** Lazily built once: symbols the device has no glyph for are dropped. */
-    private val symbolPages: List<SymbolCatalog.Page> by lazy { SymbolCatalog.pages(Paint()) }
-    private var pageIndex = 0
+    /**
+     * A one-time code that just arrived by text. While it is set it takes over the paste strip,
+     * because for the minute or two it lasts it is the only thing anyone wants from that strip.
+     */
+    var verificationCode: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            rebuild()
+            requestLayout()
+            invalidate()
+        }
+
+    /** Lazily built once each: characters the device has no glyph for are dropped. */
+    private val symbolPages: List<SymbolCatalog.Page> by lazy {
+        SymbolCatalog.pages(Paint(), SymbolCatalog.Kind.SYMBOL)
+    }
+    private val emojiPages: List<SymbolCatalog.Page> by lazy {
+        SymbolCatalog.pages(Paint(), SymbolCatalog.Kind.EMOJI)
+    }
+
+    private var symbolIndex = 0
+    private var emojiIndex = 0
 
     /** How far the current category is scrolled, in whole grid rows. */
     private var padScrollRow = 0
@@ -95,20 +116,39 @@ class KeyboardView @JvmOverloads constructor(
     /** Which page of the settings panel is showing. */
     private var settingsPage = 0
 
-    /** Which palette page is showing. Saved between sessions. */
+    private fun pagesFor(layer: Layer) =
+        if (layer == Layer.EMOJI_PAD) emojiPages else symbolPages
+
+    /** Which symbol category is showing. Saved between sessions. */
     var symbolPage: Int
-        get() = pageIndex
+        get() = symbolIndex
         set(value) {
-            if (symbolPages.isEmpty()) return
-            val clamped = value.coerceIn(0, symbolPages.size - 1)
-            if (clamped == pageIndex) return
-            pageIndex = clamped
-            padScrollRow = 0
-            if (layer == Layer.SYMBOL_PAD) {
-                rebuild()
-                invalidate()
-            }
+            val clamped = clampPage(symbolPages, value) ?: return
+            if (clamped == symbolIndex) return
+            symbolIndex = clamped
+            onPageChanged(Layer.SYMBOL_PAD)
         }
+
+    /** Which emoji category is showing. Saved between sessions. */
+    var emojiPage: Int
+        get() = emojiIndex
+        set(value) {
+            val clamped = clampPage(emojiPages, value) ?: return
+            if (clamped == emojiIndex) return
+            emojiIndex = clamped
+            onPageChanged(Layer.EMOJI_PAD)
+        }
+
+    private fun clampPage(pages: List<SymbolCatalog.Page>, value: Int) =
+        if (pages.isEmpty()) null else value.coerceIn(0, pages.size - 1)
+
+    /** A new category always starts at its top, and only redraws if it is the one on screen. */
+    private fun onPageChanged(pad: Layer) {
+        padScrollRow = 0
+        if (layer != pad) return
+        rebuild()
+        invalidate()
+    }
 
     /** Rows of the current category that sit below the visible window. */
     private fun maxScrollRow(): Int {
@@ -124,8 +164,11 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
-    private fun currentPage(): SymbolCatalog.Page? =
-        if (layer == Layer.SYMBOL_PAD) symbolPages.getOrNull(pageIndex) else null
+    private fun currentPage(): SymbolCatalog.Page? = when (layer) {
+        Layer.SYMBOL_PAD -> symbolPages.getOrNull(symbolIndex)
+        Layer.EMOJI_PAD -> emojiPages.getOrNull(emojiIndex)
+        else -> null
+    }
 
     var shiftState: ShiftState = ShiftState.OFF
         set(value) {
@@ -160,6 +203,9 @@ class KeyboardView @JvmOverloads constructor(
     private var previewPointerId = -1
 
     private val scrollSlop = dp(6f)
+
+    /** How far a finger must wander off a key before it is taken to mean a different key. */
+    private val retargetSlop = dp(10f)
     private val keyGap = dp(3f)
     private val keyRadius = dp(8f)
     private val strokeWidth = dp(2f)
@@ -238,23 +284,25 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun rebuild() {
         rows = KeyboardLayouts.rowsFor(
-            layer, config, textLayer, currentPage(), clipboardText, padScrollRow, settingsPage
+            layer, config, textLayer, currentPage(), clipboardText, padScrollRow, settingsPage,
+            verificationCode,
         )
         if (width > 0) place()
     }
 
-    /** ◀ / ▶ mean the symbol category on the pad and the settings page in the panel. */
+    /** ◀ / ▶ mean the category on a palette and the page in the settings panel. */
     private fun movePage(step: Int) {
         if (layer == Layer.SETTINGS) {
             val count = KeyboardSettings.pageCount
             settingsPage = (settingsPage + step + count) % count
-        } else {
-            if (symbolPages.isEmpty()) return
-            pageIndex = (pageIndex + step + symbolPages.size) % symbolPages.size
-            padScrollRow = 0
+            rebuild()
+            invalidate()
+            return
         }
-        rebuild()
-        invalidate()
+        val pages = pagesFor(layer)
+        if (pages.isEmpty()) return
+        val next = { current: Int -> (current + step + pages.size) % pages.size }
+        if (layer == Layer.EMOJI_PAD) emojiPage = next(emojiIndex) else symbolPage = next(symbolIndex)
     }
 
     /**
@@ -309,8 +357,8 @@ class KeyboardView @JvmOverloads constructor(
         val keyHeight = keyHeight(availableWidth)
         var top = paddingTop.toFloat()
 
-        // The grid is every row between an optional clipboard strip and the space bar row.
-        val firstGridRow = if (clipboardText != null) 1 else 0
+        // The grid is every row between the toolbar strip (always row 0) and the space bar row.
+        val firstGridRow = 1
         val lastGridRow = rows.size - 2
         gridRowHeight = keyHeight
 
@@ -402,6 +450,8 @@ class KeyboardView @JvmOverloads constructor(
     private fun beginTouch(pointerId: Int, x: Float, y: Float) {
         val target = keyAt(x, y) ?: return
         if (target.key.isInert) return
+        // An empty clipboard button has nothing to give; pressing it should not even light up.
+        if (target.key.code == KeyCode.PASTE && target.key.label.isEmpty()) return
 
         commitEarlierTouches()
         touches.put(pointerId, Touch(target, x, y))
@@ -461,11 +511,19 @@ class KeyboardView @JvmOverloads constructor(
         // Sliding onto a different key re-targets, so a slightly-off press can be saved by
         // dragging before lifting the finger.
         if (touch.handled || key.repeatable || touch.placed.hit.contains(x, y)) return
+
+        // A finger held still is never perfectly still. Re-targeting on the first pixel outside
+        // the key would take any pending long press with it (cancelHold below) — and on a short
+        // key like the toolbar strip, a few millimetres of drift is enough to leave the rect
+        // before the hold has had time to fire. Below the slop, the finger has not gone anywhere.
+        if (abs(x - touch.anchorX) < retargetSlop && abs(y - touch.anchorY) < retargetSlop) return
+
         val next = keyAt(x, y) ?: return
-        if (next === touch.placed || next.key.code == KeyCode.NONE) return
+        if (next === touch.placed || next.key.isInert) return
         if (holdPointerId == pointerId) cancelHold()
         touch.placed = next
         touch.anchorX = x
+        touch.anchorY = y
         invalidate()
     }
 
@@ -477,7 +535,7 @@ class KeyboardView @JvmOverloads constructor(
      * click through — so this is what keeps the palette at one page per category.
      */
     private fun scrollGrid(pointerId: Int, touch: Touch, y: Float): Boolean {
-        if (layer != Layer.SYMBOL_PAD) return false
+        if (!layer.isPad) return false
         if (!touch.scrolling) {
             if (touch.anchorY < gridTop || touch.anchorY > gridBottom) return false
             if (maxScrollRow() == 0) return false
@@ -665,7 +723,7 @@ class KeyboardView @JvmOverloads constructor(
 
     /** Shows how far into the category the grid is scrolled. Absent when it all fits. */
     private fun drawGridScrollbar(canvas: Canvas) {
-        if (layer != Layer.SYMBOL_PAD) return
+        if (!layer.isPad) return
         val page = currentPage() ?: return
         val maxScroll = maxScrollRow()
         if (maxScroll <= 0) return
@@ -702,8 +760,10 @@ class KeyboardView @JvmOverloads constructor(
             KeyStyle.SPACE -> if (isPressed) colSpacePressed else colSpace
             KeyStyle.ACCENT -> if (isPressed) colAccentPressed else colAccent
             KeyStyle.CLIP -> if (isPressed) colClipPressed else colClip
+            KeyStyle.CODE -> if (isPressed) colAccentPressed else colAccent
         }
         if (key.code == KeyCode.PASTE) return drawClip(canvas, p)
+        if (key.code == KeyCode.PASTE_CODE) return drawCode(canvas, p)
         // The shift key lights up while it is armed so the caps state is never a guess.
         if (key.code == KeyCode.SHIFT && shiftState != ShiftState.OFF) {
             fillPaint.color = if (isPressed) colAccentPressed else colAccent
@@ -733,6 +793,13 @@ class KeyboardView @JvmOverloads constructor(
         canvas.drawRoundRect(r, r.height() / 2f, r.height() / 2f, fillPaint)
 
         val iconSize = r.height() * 0.46f
+        // With nothing to paste the button is just the mark, centred, so it reads as "empty"
+        // rather than as a button someone forgot to label.
+        if (p.key.label.isEmpty()) {
+            drawClipboardIcon(canvas, r.centerX(), r.centerY(), iconSize)
+            return
+        }
+
         val iconCentre = r.left + r.height() * 0.62f
         drawClipboardIcon(canvas, iconCentre, r.centerY(), iconSize)
 
@@ -770,6 +837,64 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     /**
+     * The verification-code strip. Same pill as the clipboard, filled with the accent colour so
+     * that it cannot be mistaken for the paste button that was there a moment ago — the digits
+     * arrived on their own and are about to disappear on their own, and nothing else on the
+     * keyboard behaves like that.
+     *
+     * The digits are drawn large, spaced out and bold because they are also being read off the
+     * screen by hand as often as they are tapped.
+     */
+    private fun drawCode(canvas: Canvas, p: PlacedKey) {
+        val r = p.draw
+        canvas.drawRoundRect(r, r.height() / 2f, r.height() / 2f, fillPaint)
+
+        val iconSize = r.height() * 0.46f
+        val iconCentre = r.left + r.height() * 0.62f
+        drawMessageIcon(canvas, iconCentre, r.centerY(), iconSize)
+
+        var x = iconCentre + iconSize * 0.5f + dp(7f)
+        val baseline = { size: Float ->
+            textPaint.textSize = size
+            val fm = textPaint.fontMetrics
+            r.centerY() - (fm.ascent + fm.descent) / 2f
+        }
+
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = colTextOnAccent
+        textPaint.alpha = 170
+        val caption = context.getString(R.string.code_caption)
+        canvas.drawText(caption, x, baseline(r.height() * 0.38f), textPaint)
+        x += textPaint.measureText(caption) + dp(9f)
+
+        textPaint.alpha = 255
+        val typeface = textPaint.typeface
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.letterSpacing = 0.14f
+        canvas.drawText(p.key.label, x, baseline(r.height() * 0.58f), textPaint)
+
+        textPaint.letterSpacing = 0f
+        textPaint.typeface = typeface
+        textPaint.textAlign = Paint.Align.CENTER // every other label is centred
+    }
+
+    /** A speech bubble: the code came from a message, and that is the only hint anyone needs. */
+    private fun drawMessageIcon(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+        iconPaint.color = colTextOnAccent
+        iconPaint.style = Paint.Style.FILL
+        val halfWidth = size * 0.52f
+        val halfHeight = size * 0.4f
+        scratchRect.set(cx - halfWidth, cy - halfHeight, cx + halfWidth, cy + halfHeight * 0.6f)
+        canvas.drawRoundRect(scratchRect, size * 0.2f, size * 0.2f, iconPaint)
+        // The tail, as a small square tucked under the left of the bubble.
+        scratchRect.set(
+            cx - halfWidth * 0.7f, cy,
+            cx - halfWidth * 0.2f, cy + halfHeight * 1.1f
+        )
+        canvas.drawRect(scratchRect, iconPaint)
+    }
+
+    /**
      * A settings row's text. No key is drawn behind it: it is not something to press, and the
      * only pressable things on the row should look like the only pressable things on the row.
      */
@@ -795,6 +920,8 @@ class KeyboardView @JvmOverloads constructor(
     private fun drawLongPressHint(canvas: Canvas, p: PlacedKey) {
         val symbol = p.key.longPress ?: return
         if (config.hintSizeRatio <= 0f) return
+        // The settings button holds a second gear; drawing it in its own corner says nothing.
+        if (symbol == p.key.label) return
 
         textPaint.color = colTextMuted
         textPaint.textSize = p.draw.height() * config.hintSizeRatio
@@ -823,8 +950,9 @@ class KeyboardView @JvmOverloads constructor(
         val remaining = height - hintBand
 
         // Emoji carry their detail in the glyph rather than in a letterform, so they get drawn
-        // bigger than a letter would at the same key size.
-        val emoji = Character.isSupplementaryCodePoint(key.code)
+        // bigger than a letter would at the same key size. Judged from the label, not the code:
+        // the toolbar's emoji button is a command key whose face happens to be an emoji.
+        val emoji = Character.isSupplementaryCodePoint(label.codePointAt(0))
         val base = when {
             key.style == KeyStyle.FUNCTION -> height * 0.34f
             emoji -> min(height * 0.62f, remaining * 0.8f)

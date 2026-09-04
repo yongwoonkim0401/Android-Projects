@@ -30,6 +30,12 @@ object KeyCode {
     /** Inert: a settings row's name and current value. Not a key, just text in a key's place. */
     const val LABEL = -13
 
+    /** Opens the emoji palette, which is its own thing and not part of the symbol pad. */
+    const val TO_EMOJI = -14
+
+    /** Types the verification code that just arrived by text. */
+    const val PASTE_CODE = -15
+
     /** Filler for a half-empty symbol page. Draws nothing, does nothing. */
     const val NONE = -99
 
@@ -52,12 +58,15 @@ object KeyCode {
     const val SPACE = ' '.code
 }
 
-enum class KeyStyle { NORMAL, FUNCTION, SPACE, ACCENT, CLIP }
+enum class KeyStyle { NORMAL, FUNCTION, SPACE, ACCENT, CLIP, CODE }
 
 enum class Layer {
-    LETTERS, HANGUL, SYMBOLS, SYMBOL_PAD, SETTINGS;
+    LETTERS, HANGUL, SYMBOLS, SYMBOL_PAD, EMOJI_PAD, SETTINGS;
 
     val isText: Boolean get() = this == LETTERS || this == HANGUL
+
+    /** The two scrolling grids. Same layout, different catalogue. */
+    val isPad: Boolean get() = this == SYMBOL_PAD || this == EMOJI_PAD
 }
 
 enum class ShiftState { OFF, ONE_SHOT, LOCKED }
@@ -157,8 +166,11 @@ data class KeyboardConfig(
     val spaceWidthPercent: Int
         get() = (spaceWidthUnits / (KeyboardLayouts.SIDE_UNITS + spaceWidthUnits) * 100f).roundToInt()
 
-    /** Height of the tallest layer, counted in key heights. */
-    val totalWeight: Float get() = KeyboardLayouts.TEXT_ROWS + spaceHeightWeight
+    /** Height of the keyboard, counted in key heights. Every layer comes to the same total. */
+    val totalWeight: Float
+        get() = KeyboardLayouts.TOOLBAR_ROW_WEIGHT +
+            KeyboardLayouts.TEXT_ROWS +
+            spaceHeightWeight
 }
 
 /**
@@ -339,26 +351,12 @@ object KeyboardLayouts {
     private fun backspaceKey(width: Float = 1.5f) =
         Key(KeyCode.BACKSPACE, width = width, style = KeyStyle.FUNCTION, repeatable = true)
 
-    private fun textLayerKey(
-        textLayer: Layer,
-        width: Float,
-        hold: Int = KeyCode.SETTINGS,
-    ) = Key(
+    private fun textLayerKey(textLayer: Layer, width: Float) = Key(
         KeyCode.TO_TEXT,
         if (textLayer == Layer.HANGUL) "한글" else "ABC",
         width = width,
         style = KeyStyle.FUNCTION,
-        longPress = SETTINGS_HINT,
-        longPressCode = hold,
     )
-
-    /**
-     * Holding the bottom-left key opens the settings panel. It goes there because that corner is
-     * the one function key every layer has in the same place, so the way in never moves — and
-     * because a key of its own would have to come out of the space bar's width, which is the one
-     * thing this keyboard will not trade.
-     */
-    const val SETTINGS_HINT = "⚙"
 
     /**
      * Bottom row. Three things happen here.
@@ -403,17 +401,40 @@ object KeyboardLayouts {
         Key(KeyCode.ENTER, width = 1.5f, style = KeyStyle.ACCENT),
     )
 
-    /** Short strip above everything else offering the clipboard; absent when there is nothing to paste. */
-    const val CLIP_ROW_WEIGHT = 0.55f
+    /**
+     * Short strip above the number row, on every layer. It holds the three things that are not
+     * typing — the emoji palette, the clipboard, and the settings — and it is a strip rather than
+     * a row of keys because none of them is worth a full key's height.
+     */
+    const val TOOLBAR_ROW_WEIGHT = 0.7f
 
-    private fun clipRow(text: CharSequence) = KeyRow(
-        heightWeight = CLIP_ROW_WEIGHT,
+    const val EMOJI_ICON = "😀"
+    const val SETTINGS_ICON = "⚙"
+
+    /** The width the paste strip gets: everything the two buttons leave. */
+    const val PASTE_WIDTH = 7.5f
+
+    private fun toolbarRow(clipboard: CharSequence?, code: String?) = KeyRow(
+        heightWeight = TOOLBAR_ROW_WEIGHT,
         keys = listOf(
-            Key(
+            Key(KeyCode.TO_EMOJI, EMOJI_ICON, width = 1.25f, style = KeyStyle.FUNCTION),
+            // Widest by far: seeing what is about to be pasted is the whole point of it.
+            // A verification code takes this same place rather than one of its own. It is wanted
+            // for a couple of minutes and then never again, and there is no width left on the
+            // strip that would not have to be taken from the space bar underneath.
+            if (code != null) {
+                Key(KeyCode.PASTE_CODE, code, width = PASTE_WIDTH, style = KeyStyle.CODE)
+            } else Key(
                 KeyCode.PASTE,
-                text.toString().replace(Regex("\\s+"), " ").trim(),
+                clipboard?.toString()?.replace(Regex("\\s+"), " ")?.trim().orEmpty(),
+                width = PASTE_WIDTH,
                 style = KeyStyle.CLIP,
-            )
+            ),
+            Key(
+                KeyCode.SETTINGS, SETTINGS_ICON, width = 1.25f, style = KeyStyle.FUNCTION,
+                // Tap for the panel on the keyboard, hold for the settings app behind it.
+                longPress = SETTINGS_ICON, longPressCode = KeyCode.SETTINGS_APP,
+            ),
         ),
     )
 
@@ -425,8 +446,9 @@ object KeyboardLayouts {
         clipboard: CharSequence? = null,
         scrollRow: Int = 0,
         settingsPage: Int = 0,
+        verificationCode: String? = null,
     ): List<KeyRow> =
-        (if (clipboard != null) listOf(clipRow(clipboard)) else emptyList()) +
+        listOf(toolbarRow(clipboard, verificationCode)) +
             keyRowsFor(layer, config, textLayer, page, scrollRow, settingsPage)
 
     private fun keyRowsFor(
@@ -480,7 +502,7 @@ object KeyboardLayouts {
             ),
         )
 
-        Layer.SYMBOL_PAD -> symbolPadRows(config, textLayer, page, scrollRow)
+        Layer.SYMBOL_PAD, Layer.EMOJI_PAD -> symbolPadRows(config, textLayer, page, scrollRow)
 
         Layer.SETTINGS -> settingsRows(config, textLayer, settingsPage)
     }
@@ -520,8 +542,7 @@ object KeyboardLayouts {
         return rows + bottomRow(
             config,
             listOf(
-                // Already in the panel, so holding this key goes one step further out.
-                textLayerKey(textLayer, 1.25f, hold = KeyCode.SETTINGS_APP),
+                textLayerKey(textLayer, 1.25f),
                 Key(KeyCode.PAGE_PREV, "◀", width = 1.125f, style = KeyStyle.FUNCTION),
                 Key(KeyCode.PAGE_NEXT, "▶", width = 1.125f, style = KeyStyle.FUNCTION),
             ),
@@ -533,10 +554,7 @@ object KeyboardLayouts {
     }
 
     private fun textBottomLeft() = listOf(
-        Key(
-            KeyCode.TO_SYMBOLS, "?123", width = 1.25f, style = KeyStyle.FUNCTION,
-            longPress = SETTINGS_HINT, longPressCode = KeyCode.SETTINGS,
-        ),
+        Key(KeyCode.TO_SYMBOLS, "?123", width = 1.25f, style = KeyStyle.FUNCTION),
         Key(KeyCode.LANGUAGE, "한/영", width = 1.25f, style = KeyStyle.FUNCTION),
         Key(','.code, ",", width = 1f),
     )

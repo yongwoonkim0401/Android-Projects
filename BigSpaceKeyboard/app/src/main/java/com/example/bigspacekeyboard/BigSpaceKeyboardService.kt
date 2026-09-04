@@ -47,7 +47,9 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
     private var clipboard: ClipboardManager? = null
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { refreshClipboard() }
     private var listeningToClipboard = false
+    private val codeExpiry = Runnable { refreshCode() }
     private var savedSymbolPage = -1
+    private var savedEmojiPage = -1
 
     /** Where the editor last said its cursor was. -1 means it has not said. */
     private var selectionStart = -1
@@ -60,6 +62,9 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
 
     override fun onDestroy() {
         stopListeningToClipboard()
+        // The inbox outlives the service, so a callback left behind would hold on to it.
+        SmsCodeInbox.onChange = null
+        cancelCodeExpiry()
         super.onDestroy()
     }
 
@@ -76,11 +81,15 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
             clipboard?.addPrimaryClipChangedListener(clipListener)
             listeningToClipboard = true
         }
+        SmsCodeInbox.onChange = { refreshCode() }
         refreshClipboard()
+        refreshCode()
     }
 
     override fun onWindowHidden() {
         stopListeningToClipboard()
+        SmsCodeInbox.onChange = null
+        cancelCodeExpiry()
         super.onWindowHidden()
     }
 
@@ -97,16 +106,24 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
             textLayer = KeyPrefs.loadTextLayer(this@BigSpaceKeyboardService)
             layer = textLayer
             symbolPage = KeyPrefs.loadSymbolPage(this@BigSpaceKeyboardService)
+            emojiPage = KeyPrefs.loadEmojiPage(this@BigSpaceKeyboardService)
         }
         savedSymbolPage = keyboardView.symbolPage
+        savedEmojiPage = keyboardView.emojiPage
         return keyboardView
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        // Only when it actually moved: this runs every time the keyboard is dismissed.
-        if (::keyboardView.isInitialized && keyboardView.symbolPage != savedSymbolPage) {
-            savedSymbolPage = keyboardView.symbolPage
-            KeyPrefs.saveSymbolPage(this, savedSymbolPage)
+        // Only when they actually moved: this runs every time the keyboard is dismissed.
+        if (::keyboardView.isInitialized) {
+            if (keyboardView.symbolPage != savedSymbolPage) {
+                savedSymbolPage = keyboardView.symbolPage
+                KeyPrefs.saveSymbolPage(this, savedSymbolPage)
+            }
+            if (keyboardView.emojiPage != savedEmojiPage) {
+                savedEmojiPage = keyboardView.emojiPage
+                KeyPrefs.saveEmojiPage(this, savedEmojiPage)
+            }
         }
         super.onFinishInputView(finishingInput)
     }
@@ -124,6 +141,7 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
         keyboardView.layer = keyboardView.textLayer
         keyboardView.shiftState = ShiftState.OFF
         refreshClipboard()
+        refreshCode()
         updateShiftState()
     }
 
@@ -154,6 +172,32 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
             return null
         }
         return clip.getItemAt(0).text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    // ------------------------------------------------------- verification code
+
+    /**
+     * Unlike the clipboard, the code is still offered inside a password field. The clipboard is
+     * hidden there because it holds whatever the user last copied, which may be a password they
+     * did not mean to show; a verification code was texted to this phone seconds ago, expires by
+     * itself, and a masked one-time-code box is one of the places it is most often typed.
+     */
+    private fun refreshCode() {
+        if (!::keyboardView.isInitialized) return
+        keyboardView.verificationCode = SmsCodeInbox.peek(this)
+        scheduleCodeExpiry()
+    }
+
+    /** Takes the code off the strip the moment it goes stale, rather than at the next keystroke. */
+    private fun scheduleCodeExpiry() {
+        cancelCodeExpiry()
+        val remaining = SmsCodeInbox.freshnessMs(this)
+        if (remaining <= 0L) return
+        keyboardView.postDelayed(codeExpiry, remaining + 100L)
+    }
+
+    private fun cancelCodeExpiry() {
+        if (::keyboardView.isInitialized) keyboardView.removeCallbacks(codeExpiry)
     }
 
     private fun isPasswordField(): Boolean {
@@ -219,6 +263,17 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
                 updateShiftState()
             }
 
+            KeyCode.PASTE_CODE -> {
+                val digits = keyboardView.verificationCode ?: return
+                finishHangul(ic)
+                ic.commitText(digits, 1)
+                // Used once and done with: a code that has been typed is of no further use, and
+                // leaving it up would only invite typing it into the next box as well.
+                SmsCodeInbox.clear(this)
+                keyboardView.verificationCode = null
+                updateShiftState()
+            }
+
             KeyCode.TO_SYMBOLS -> {
                 finishHangul(ic)
                 keyboardView.layer = Layer.SYMBOLS
@@ -229,6 +284,13 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
                 keyboardView.layer = Layer.SYMBOL_PAD
             }
 
+            // Toolbar buttons toggle: the same button that opened the layer closes it again,
+            // so nobody has to hunt for the way back to typing.
+            KeyCode.TO_EMOJI -> {
+                finishHangul(ic)
+                keyboardView.layer = toggleTo(Layer.EMOJI_PAD)
+            }
+
             KeyCode.TO_TEXT -> {
                 keyboardView.layer = keyboardView.textLayer
                 updateShiftState()
@@ -236,7 +298,7 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
 
             KeyCode.SETTINGS -> {
                 finishHangul(ic)
-                keyboardView.layer = Layer.SETTINGS
+                keyboardView.layer = toggleTo(Layer.SETTINGS)
             }
 
             KeyCode.SETTINGS_APP -> {
@@ -289,16 +351,22 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
      * rather than a key anyone can brush.
      */
     private fun openSettingsApp() {
-        // Started before the keyboard is dismissed: an input method may launch an activity while
-        // its window is up, and hiding first would drop the very thing that permits it.
-        startActivity(
-            Intent(this, MainActivity::class.java).addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        // Started before the keyboard is dismissed: an input method is allowed to launch an
+        // activity while its own window is up, and hiding first would drop the very thing that
+        // permits it. Guarded because an exception thrown here would take the keyboard process
+        // down, and losing the keyboard mid-sentence is a far worse failure than a settings
+        // screen that did not open.
+        val opened = runCatching {
+            startActivity(
+                Intent(this, MainActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                )
             )
-        )
-        requestHideSelf(0)
+        }.isSuccess
+
+        if (opened) requestHideSelf(0)
     }
 
     /**
@@ -308,6 +376,9 @@ class BigSpaceKeyboardService : InputMethodService(), KeyboardView.OnKeyboardAct
      * of on the caret, so the drag would silently do nothing there. Setting the selection asks the
      * editor for exactly the one thing meant.
      */
+    private fun toggleTo(target: Layer) =
+        if (keyboardView.layer == target) keyboardView.textLayer else target
+
     override fun onCursorMove(steps: Int) {
         val ic = currentInputConnection ?: return
         finishHangul(ic)
