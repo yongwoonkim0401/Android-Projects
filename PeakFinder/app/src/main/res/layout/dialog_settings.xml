@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="검색 반경 (카카오 최대 20km)"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rg_radius"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rb_r5"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="5000"
+                android:text="5km" />
+
+            <RadioButton
+                android:id="@+id/rb_r10"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="10000"
+                android:text="10km" />
+
+            <RadioButton
+                android:id="@+id/rb_r20"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="20000"
+                android:text="20km" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="화면에 표시할 최대 거리"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rg_distance"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rb_d3"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="3000"
+                android:text="3km" />
+
+            <RadioButton
+                android:id="@+id/rb_d10"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="10000"
+                android:text="10km" />
+
+            <RadioButton
+                android:id="@+id/rb_d20"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="20000"
+                android:text="20km" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="라벨을 눌렀을 때 열 지도"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rg_map"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rb_map_kakao"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="카카오맵" />
+
+            <RadioButton
+                android:id="@+id/rb_map_naver"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="네이버 지도" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/tv_fov"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="화각 보정: 0°"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="라벨이 실제 봉우리보다 안쪽/바깥쪽으로 치우치면 조정하세요."
+            android:textSize="12sp" />
+
+        <SeekBar
+            android:id="@+id/sb_fov"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="40" />
+
+        <CheckBox
+            android:id="@+id/cb_dem"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="봉우리 높이 자동 조회"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_dem_desc"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="높이를 알아야 라벨을 실제 봉우리 높이에 맞춰 올려 그릴 수 있습니다.\n검색할 때 한 번만 외부 DEM 고도 API(OpenTopoData)에 봉우리 좌표를 조회하고 결과는 저장해 재사용합니다. 끄면 저장된 값과 앱에 넣은 표만 사용합니다."
+            android:textSize="12sp" />
+
+        <CheckBox
+            android:id="@+id/cb_occlusion"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="가림 판정 (앞 능선에 가린 봉우리 표시)"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="내 위치에서 봉우리까지 지형 단면을 훑어 시선이 막히는지 계산합니다. 가려진 봉우리는 흐리게 표시되고 라벨에 \'가림\'이 붙습니다. (높이 자동 조회가 켜져 있어야 동작)"
+            android:textSize="12sp" />
+
+        <CheckBox
+            android:id="@+id/cb_hide_occluded"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:text="가려진 봉우리는 아예 숨기기" />
+
+        <CheckBox
+            android:id="@+id/cb_power"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="절전 모드"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="저전력 방위 센서(10Hz) · 화면 갱신 최대 15fps · 프리뷰 640x480 · GPS 60초 주기.\n화면이 조금 덜 부드럽고 방향 반응이 느려지는 대신 배터리를 아낍니다."
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>
