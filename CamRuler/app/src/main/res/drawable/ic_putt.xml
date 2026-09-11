@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- 그린 -->
+    <path
+        android:fillColor="#2E7D32"
+        android:pathData="M2,30 C10,22 38,22 46,30 C38,40 10,40 2,30 Z" />
+    <!-- 홀 -->
+    <path
+        android:fillColor="#12210F"
+        android:pathData="M28,29 m-5,0 a5,3 0 1,0 10,0 a5,3 0 1,0 -10,0" />
+    <!-- 깃대와 깃발 -->
+    <path
+        android:fillColor="#ECEFF1"
+        android:pathData="M27.2,6 h1.6 v22 h-1.6 z" />
+    <path
+        android:fillColor="#E53935"
+        android:pathData="M29,7 L41,11 L29,15 Z" />
+    <!-- 공 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,31 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+</vector>

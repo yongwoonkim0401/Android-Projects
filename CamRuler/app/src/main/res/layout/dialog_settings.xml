@@ -1,0 +1,269 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="그린 빠르기 (스팀프)"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="빠른 그린일수록 같은 경사에서 더 많이 휩니다. 국내 코스는 보통 8~10, 대회 세팅이 11~12입니다."
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/stimp_value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/stimp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="14" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="세기 기준 (홀을 지나 굴릴 거리)"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="홀이 없었다면 몇 cm 더 굴렀을 세기로 칠지입니다. 크게 잡을수록 덜 휘고 강하게, 작게 잡을수록 많이 휘고 죽는 퍼팅이 됩니다."
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/margin_value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/margin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="70" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="경사 정밀 측정"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/precise_slope"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="180° 돌려 두 번 재기" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="켜면 폰이 얼마나 기울어져 놓였든 그 자리에서 상쇄되므로, 아래 눕힘 0점을 믿지 않아도 됩니다. 재는 김에 0점도 새로 갱신합니다. 끄면 한 번만 내려놓으면 되지만 저장된 0점에 의존합니다."
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="눕힘 0점 (간편 측정용)"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="카메라가 튀어나온 폰은 바닥에 놓으면 렌즈에 걸려 기울어집니다. 아무 평평한 곳에 놓고 재고, 제자리에서 180° 돌려 한 번 더 재면 기기 기울기만 분리해 냅니다. 수평인 바닥을 찾을 필요는 없습니다."
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/bias_value"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/btn_calib_bias"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0점 잡기" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="카메라 높이 (거리 측정)"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="거리 계산의 유일한 기준자입니다. 공 뒤에 섰을 때 렌즈에서 바닥까지의 높이를 재서 넣거나, 거리를 아는 지점을 조준해 보정하세요(권장)."
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/eye_height"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="1.50"
+                android:importantForAutofill="no"
+                android:inputType="numberDecimal" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="4dp"
+                android:paddingEnd="8dp"
+                android:text="m" />
+
+            <Button
+                android:id="@+id/btn_calib_height"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="거리로 보정" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="수평 보정 (거리 측정)"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="카메라 렌즈와 기기 몸체가 어긋나 있으면 모든 각도가 그만큼 밀립니다. 카메라와 같은 높이의 지점을 조준해 0점을 잡습니다."
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tilt_value"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/btn_calib_tilt"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0점 잡기" />
+
+            <Button
+                android:id="@+id/btn_reset_tilt"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="초기화" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="절전 대기"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="이 시간 동안 화면을 건드리지 않으면 카메라와 센서를 끄고 대기합니다. 화면을 한 번 누르면 바로 돌아옵니다."
+            android:textSize="12sp" />
+
+        <RadioGroup
+            android:id="@+id/idle_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/idle_30"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="6dp"
+                android:text="30초" />
+
+            <RadioButton
+                android:id="@+id/idle_60"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="6dp"
+                android:text="1분" />
+
+            <RadioButton
+                android:id="@+id/idle_180"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="6dp"
+                android:text="3분" />
+
+            <RadioButton
+                android:id="@+id/idle_off"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="사용 안 함" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="화각 보정"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="수평선이 실제와 어긋나 보일 때만 조정하세요. 거리 값에는 영향이 없습니다."
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/fov_value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" />
+
+        <SeekBar
+            android:id="@+id/fov_adjust"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="30" />
+    </LinearLayout>
+</ScrollView>
