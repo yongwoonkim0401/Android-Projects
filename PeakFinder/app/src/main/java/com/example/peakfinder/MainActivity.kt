@@ -98,7 +98,13 @@ class MainActivity : AppCompatActivity(), LocationListener {
         overlay.setMaxLabels(Prefs.maxLabels(this))
         overlay.setPowerSaving(Prefs.powerSaving(this))
         overlay.setHideOccluded(Prefs.hideOccluded(this))
+        overlay.setCalibration(Prefs.headingOffsetDeg(this), Prefs.pitchOffsetDeg(this))
         overlay.onPeakClick = { showPeakDialog(it) }
+        // 화면을 끌어 라벨을 실제 봉우리에 맞추면 그 보정값을 기억한다
+        overlay.onCalibrationChanged = { heading, pitch ->
+            Prefs.setCalibration(this, heading, pitch)
+            updateStatus(force = true)
+        }
 
         findViewById<Button>(R.id.btn_refresh).setOnClickListener { refreshPeaks(force = true) }
         findViewById<Button>(R.id.btn_list).setOnClickListener { showPeakList() }
@@ -112,7 +118,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     override fun onResume() {
         super.onResume()
-        tracker.start(Prefs.powerSaving(this))
+        tracker.start(Prefs.powerSaving(this), Prefs.gyroMode(this))
         overlay.resume()
         if (repo.busy) jsSearch.setIdle(false)   // 화면을 벗어나며 멈춘 검색이 있으면 재개
         updateStatus(force = true)
@@ -273,17 +279,46 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 0f, this)
             }
             if (lastLocation == null) {
-                val cached = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                // 마지막으로 알려진 위치는 제공자별로 다르다 — 오래되지 않은 것 중 가장 정확한 것
+                val now = System.currentTimeMillis()
+                val cached = listOfNotNull(
+                    lm.getLastKnownLocation(LocationManager.GPS_PROVIDER),
+                    lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                ).filter { now - it.time < CACHED_LOCATION_MAX_AGE_MS && it.hasAccuracy() }
+                    .minByOrNull { it.accuracy }
                 if (cached != null) onLocationChanged(cached)
             }
         } catch (_: SecurityException) {
         }
     }
 
+    /**
+     * 새 위치를 받아들일지 판단한다.
+     *
+     * 관측자 위치가 틀어지면 **가까운 봉우리일수록 방향이 크게 어긋난다**.
+     * (1.8km 앞 봉우리는 내 위치가 1.3km 어긋나면 방위가 34도 돌아간다. 15km 밖 봉우리는 5도뿐)
+     * 그래서 "더 최신"이라는 이유로 정확도가 훨씬 나쁜 값(네트워크 위치 ±수 km)이
+     * 좋은 GPS fix 를 덮어쓰지 않게 막는다.
+     */
+    private fun isBetterLocation(new: Location, old: Location?): Boolean {
+        if (old == null) return true
+        if (new.latitude == 0.0 && new.longitude == 0.0) return false
+        val dt = new.time - old.time
+        if (dt > STALE_LOCATION_MS) return true     // 기준값이 오래됐으면 새 값을 쓴다
+        if (dt < -STALE_LOCATION_MS) return false   // 훨씬 예전 값이면 무시
+        if (!new.hasAccuracy()) return false
+        if (!old.hasAccuracy()) return true
+        val worse = new.accuracy - old.accuracy
+        return when {
+            worse <= 0f -> true                                    // 더 정확하다
+            worse < 50f && dt > 0 -> true                          // 조금 나쁘지만 더 최신
+            new.provider == old.provider && dt > 0 && worse < 200f -> true
+            else -> false                                          // 훨씬 부정확 → 버린다
+        }
+    }
+
     override fun onLocationChanged(location: Location) {
-        val prev = lastLocation
-        if (prev != null && location.time < prev.time && prev.accuracy <= location.accuracy) return
+        if (!isBetterLocation(location, lastLocation)) return
         lastLocation = location
 
         // 편각은 수 km 를 움직여도 거의 변하지 않는다 → 멀리 이동했을 때만 다시 계산
@@ -293,10 +328,13 @@ class MainActivity : AppCompatActivity(), LocationListener {
         ) {
             declinationBaseLat = location.latitude
             declinationBaseLon = location.longitude
-            declination = GeomagneticField(
+            val field = GeomagneticField(
                 location.latitude.toFloat(), location.longitude.toFloat(),
                 location.altitude.toFloat(), location.time
-            ).declination.toDouble()
+            )
+            declination = field.declination.toDouble()
+            // 이 위치에서 기대되는 지자기 세기(nT → µT). 실측값이 크게 벗어나면 자기 간섭이다.
+            tracker.expectedFieldUt = field.fieldStrength / 1000f
         }
         // 봉우리 앙각 계산에는 타원체고가 아니라 해발고도(MSL)가 필요하다
         overlay.setObserver(Elevation.observerMsl(location), declination)
@@ -382,6 +420,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         } else {
             sb.append(String.format(Locale.KOREA, "%.5f, %.5f", loc.latitude, loc.longitude))
             sb.append(String.format(Locale.KOREA, " (±%.0fm)", loc.accuracy))
+            // 위치가 부정확하면 가까운 봉우리의 방향이 크게 어긋난다 — 바로 알 수 있게 알린다
+            if (loc.accuracy > POOR_ACCURACY_M) sb.append(" ⚠ 가까운 산 방향 부정확")
         }
         if (tracker.hasData) {
             val az = tracker.cameraAzimuthDeg
@@ -394,7 +434,18 @@ class MainActivity : AppCompatActivity(), LocationListener {
             val hidden = peaks.count { it.visible == false }
             if (hidden > 0) sb.append("(가림 $hidden)")
         }
-        if (tracker.needsCalibration()) sb.append(" · 나침반 보정 필요(8자 흔들기)")
+        val offset = overlay.headingOffsetDeg
+        if (kotlin.math.abs(offset) >= 0.5) {
+            sb.append(String.format(Locale.KOREA, " · 보정 %+.1f°", offset))
+        }
+        when {
+            tracker.magneticInterference() ->
+                sb.append(String.format(
+                    Locale.KOREA, " · 자기 간섭(%.0fµT) — 화면을 끌어 맞추세요",
+                    tracker.magneticFieldUt
+                ))
+            tracker.needsCalibration() -> sb.append(" · 나침반 보정 필요(8자 흔들기)")
+        }
         val text = sb.toString()
         if (text != lastStatusText) {
             lastStatusText = text
@@ -416,6 +467,10 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 true -> append("시야: 보임\n")
                 false -> append("시야: 앞 능선에 가려짐\n")
                 null -> {}
+            }
+            if (peak.summitShiftM > 20) {
+                append("정상 보정: 검색 좌표에서 ")
+                    .append(Geo.formatDistance(peak.summitShiftM)).append(" 이동\n")
             }
             append("거리: ").append(Geo.formatDistance(peak.distanceM)).append("\n")
             append("방위: ").append(Geo.compassName(peak.bearingDeg))
@@ -469,6 +524,12 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val fovLabel = view.findViewById<TextView>(R.id.tv_fov)
         val powerBox = view.findViewById<CheckBox>(R.id.cb_power)
         powerBox.isChecked = Prefs.powerSaving(this)
+        val gyroBox = view.findViewById<CheckBox>(R.id.cb_gyro)
+        gyroBox.isChecked = Prefs.gyroMode(this)
+        if (!tracker.gyroModeAvailable()) {
+            gyroBox.isEnabled = false
+            view.findViewById<TextView>(R.id.tv_gyro_desc).append("\n(이 기기에는 자이로 센서가 없습니다)")
+        }
         val demBox = view.findViewById<CheckBox>(R.id.cb_dem)
         demBox.isChecked = Prefs.useDemElevation(this)
         val occlusionBox = view.findViewById<CheckBox>(R.id.cb_occlusion)
@@ -481,7 +542,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         }
         if (repo.hasHeightTable()) {
             view.findViewById<TextView>(R.id.tv_dem_desc).append(
-                "\n(앱에 들어 있는 높이 표를 우선 사용합니다)"
+                "\n\n앱에 들어 있는 봉우리 표(assets/peaks_kr.csv)를 검색·높이·정상 위치에 " +
+                        "우선 사용합니다. 기본 제공 데이터 © OpenStreetMap contributors (ODbL)."
             )
         }
 
@@ -511,6 +573,13 @@ class MainActivity : AppCompatActivity(), LocationListener {
         AlertDialog.Builder(this)
             .setTitle("설정")
             .setView(view)
+            .setNeutralButton("방향 보정 초기화") { _, _ ->
+                overlay.setCalibration(0.0, 0.0)
+                Prefs.setCalibration(this, 0.0, 0.0)
+                tracker.resetYawAnchor()
+                updateStatus(force = true)
+                Toast.makeText(this, "방향 보정을 지웠습니다", Toast.LENGTH_SHORT).show()
+            }
             .setPositiveButton("적용") { _, _ ->
                 fun valueOf(group: RadioGroup, fallback: Int): Int {
                     val rb = view.findViewById<RadioButton>(group.checkedRadioButtonId)
@@ -533,14 +602,19 @@ class MainActivity : AppCompatActivity(), LocationListener {
                     overlay.onDistancesChanged()
                 }
 
-                // 절전 모드가 바뀌면 센서 주기 / 프레임 상한 / 프리뷰 해상도 / GPS 주기를 다시 적용
+                // 절전 / 자이로 모드가 바뀌면 센서·카메라·GPS 설정을 다시 적용
                 val power = powerBox.isChecked
-                if (power != Prefs.powerSaving(this)) {
+                val gyro = gyroBox.isChecked
+                val powerChanged = power != Prefs.powerSaving(this)
+                val gyroChanged = gyro != Prefs.gyroMode(this)
+                if (powerChanged || gyroChanged) {
                     Prefs.setPowerSaving(this, power)
+                    Prefs.setGyroMode(this, gyro)
                     overlay.setPowerSaving(power)
                     tracker.stop()
-                    tracker.start(power)
-                    if (hasPermissions()) {
+                    tracker.resetYawAnchor()
+                    tracker.start(power, gyro)
+                    if (powerChanged && hasPermissions()) {
                         startCamera()
                         startLocation(slow = slowLocationMode)
                     }
@@ -551,4 +625,14 @@ class MainActivity : AppCompatActivity(), LocationListener {
             .show()
     }
 
+    private companion object {
+        /** 이보다 오래된 기준 위치는 정확도와 상관없이 새 값으로 바꾼다 */
+        const val STALE_LOCATION_MS = 60_000L
+
+        /** 캐시된 마지막 위치를 쓸 수 있는 최대 나이 (10분) */
+        const val CACHED_LOCATION_MAX_AGE_MS = 10 * 60_000L
+
+        /** 이보다 부정확하면 가까운 봉우리 방향을 믿을 수 없다고 알린다 */
+        const val POOR_ACCURACY_M = 100f
+    }
 }

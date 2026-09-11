@@ -32,13 +32,17 @@ class VisibilityResolver(context: Context) {
         obsLat: Double, obsLon: Double, observerMsl: Double,
         peaks: List<Peak>, maxPeaks: Int
     ): Boolean {
-        val candidates = ArrayList<Peak>(maxPeaks)
-        for (p in peaks) {                                  // 가까운 순으로 정렬돼 있다
-            if (candidates.size >= maxPeaks) break
-            if (p.elevationM == null) continue               // 높이를 모르면 판정 불가
-            if (p.distanceM < MIN_DISTANCE_M) continue       // 코앞은 판정 의미 없음
-            candidates.add(p)
-        }
+        // 화면에 실제로 라벨이 붙을 봉우리부터 판정한다.
+        // 라벨은 "크게 보이는(앙각이 큰)" 순으로 자리를 잡으므로 여기서도 같은 기준을 쓴다.
+        val candidates = peaks
+            .filter { p ->
+                val ele = p.elevationM
+                ele != null && p.distanceM >= MIN_DISTANCE_M
+            }
+            .sortedByDescending { p ->
+                Geo.elevationAngle(p.distanceM, observerMsl, p.elevationM ?: 0.0)
+            }
+            .take(maxPeaks)
         if (candidates.isEmpty()) return false
 
         // ── 표본 좌표 만들기 ──

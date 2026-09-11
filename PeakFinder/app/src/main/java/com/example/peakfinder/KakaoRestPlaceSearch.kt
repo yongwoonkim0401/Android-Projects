@@ -14,6 +14,7 @@ object KakaoRestPlaceSearch {
     private const val CATEGORY_URL = "https://dapi.kakao.com/v2/local/search/category.json"
 
     private val KEYWORDS = listOf("산", "봉", "봉우리", "고개")
+    private val MAIN_KEYWORDS = listOf("산", "봉우리")
 
     fun available() = MapKeys.KAKAO_REST_KEY.isNotBlank()
 
@@ -23,14 +24,14 @@ object KakaoRestPlaceSearch {
         val header = mapOf("Authorization" to "KakaoAK ${MapKeys.KAKAO_REST_KEY}")
         val out = LinkedHashMap<String, Peak>()
 
-        fun collect(base: String, param: String, value: String) {
+        fun collect(base: String, param: String, value: String, sort: String = "distance") {
             for (page in 1..3) {
                 val url = Uri.parse(base).buildUpon()
                     .appendQueryParameter(param, value)
                     .appendQueryParameter("x", String.format(Locale.US, "%.7f", lon))
                     .appendQueryParameter("y", String.format(Locale.US, "%.7f", lat))
                     .appendQueryParameter("radius", radiusM.coerceAtMost(20000).toString())
-                    .appendQueryParameter("sort", "distance")
+                    .appendQueryParameter("sort", sort)
                     .appendQueryParameter("size", "15")
                     .appendQueryParameter("page", page.toString())
                     .build().toString()
@@ -57,6 +58,9 @@ object KakaoRestPlaceSearch {
         }
 
         KEYWORDS.forEach { collect(KEYWORD_URL, "query", it) }
+        // 거리순만 쓰면 가까운 작은 봉우리들이 45건(3페이지)을 채워 멀리 있는 큰 산이 잘린다.
+        // 정확도순으로도 훑어 이름난 산이 빠지지 않게 한다.
+        MAIN_KEYWORDS.forEach { collect(KEYWORD_URL, "query", it, sort = "accuracy") }
         collect(CATEGORY_URL, "category_group_code", "AT4")   // 관광명소
         return out.values.toList()
     }

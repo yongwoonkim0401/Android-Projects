@@ -76,7 +76,20 @@
                 android:layout_height="wrap_content"
                 android:tag="20000"
                 android:text="20km" />
+
+            <RadioButton
+                android:id="@+id/rb_d40"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="40000"
+                android:text="40km" />
         </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="20km 를 넘는 먼 산은 앱에 넣은 표(peaks_kr.csv)가 있을 때만 나옵니다. 장소 검색은 20km 가 상한입니다."
+            android:textSize="12sp" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -159,6 +172,21 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="16dp"
             android:text="가려진 봉우리는 아예 숨기기" />
+
+        <CheckBox
+            android:id="@+id/cb_gyro"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="자이로 우선 모드"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_gyro_desc"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="순간 방위를 자이로로 계산하고, 지자기는 기준점만 아주 천천히 보정합니다. 차량·철골·자석 케이스 때문에 방향이 튀는 곳에서 안정적입니다. 대신 오래 쓰면 조금씩 흘러서 가끔 화면을 끌어 다시 맞춰야 합니다."
+            android:textSize="12sp" />
 
         <CheckBox
             android:id="@+id/cb_power"

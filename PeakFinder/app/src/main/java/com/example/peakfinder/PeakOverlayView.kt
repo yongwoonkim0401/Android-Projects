@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -34,6 +35,28 @@ class PeakOverlayView @JvmOverloads constructor(
 
     /** 라벨 터치 콜백 */
     var onPeakClick: ((Peak) -> Unit)? = null
+
+    /** 사용자가 화면을 끌어 방향 보정을 바꿨을 때 (방위 보정°, 상하 보정°) */
+    var onCalibrationChanged: ((Double, Double) -> Unit)? = null
+
+    /**
+     * 사용자 방향 보정.
+     *
+     * 지자기 오차는 기기·장소마다 다르고 자동으로는 완전히 잡히지 않는다.
+     * 그래서 화면을 좌우로 끌어 라벨을 실제 봉우리에 맞추면 그 값을 그대로 쓴다.
+     * (좌우 = 방위, 상하 = 앙각)
+     */
+    var headingOffsetDeg = 0.0
+        private set
+    var pitchOffsetDeg = 0.0
+        private set
+
+    fun setCalibration(headingDeg: Double, pitchDeg: Double) {
+        headingOffsetDeg = headingDeg.coerceIn(-MAX_HEADING_OFFSET, MAX_HEADING_OFFSET)
+        pitchOffsetDeg = pitchDeg.coerceIn(-MAX_PITCH_OFFSET, MAX_PITCH_OFFSET)
+        rebuildCache()
+        requestRedraw()
+    }
 
     private val dp = resources.displayMetrics.density
 
@@ -174,6 +197,18 @@ class PeakOverlayView @JvmOverloads constructor(
     /** 앞 능선에 가려진 봉우리 (흐리게 그리거나 건너뛴다) */
     private var labelOccluded = BooleanArray(0)
 
+    /** 봉우리 앙각(rad) — 화면에서 얼마나 크게 보이는지 */
+    private var labelAngle = FloatArray(0)
+
+    /**
+     * 라벨을 그릴 순서.
+     *
+     * 가까운 순으로 그리면 주변의 낮은 봉우리들이 자리를 다 차지해
+     * 멀리 있는 큰 산이 밀려나 사라진다. 그래서 **앙각이 큰(= 화면에서 크게 보이는)**
+     * 봉우리부터 자리를 잡는다.
+     */
+    private var drawOrder = IntArray(0)
+
     /** 방위 눈금 8개의 방향 벡터 (자북 기준 동/북) */
     private val compassDir = DoubleArray(16).also { arr ->
         // GPS fix 전(편각 0)에도 방위 눈금은 보이도록 미리 채워 둔다
@@ -192,17 +227,20 @@ class PeakOverlayView @JvmOverloads constructor(
             labelDist = arrayOfNulls(n)
             labelW = FloatArray(n)
             labelOccluded = BooleanArray(n)
+            labelAngle = FloatArray(n)
         }
         for (i in 0 until n) {
             val p = peaks[i]
             val ele = p.elevationM
             // 고도를 알면 실제 앙각(지구 곡률·대기 굴절 보정)으로, 모르면 수평선에 그린다
-            val elev = if (ele != null) Geo.elevationAngle(p.distanceM, obsAlt, ele) else 0.0
-            val br = Math.toRadians(p.bearingDeg - declination)
+            val elev = (if (ele != null) Geo.elevationAngle(p.distanceM, obsAlt, ele) else 0.0) +
+                    Math.toRadians(pitchOffsetDeg)
+            val br = Math.toRadians(p.bearingDeg - declination + headingOffsetDeg)
             val ce = cos(elev)
             dirs[i * 3] = sin(br) * ce
             dirs[i * 3 + 1] = cos(br) * ce
             dirs[i * 3 + 2] = sin(elev)
+            labelAngle[i] = elev.toFloat()
 
             val sub = StringBuilder()
             if (ele != null) sub.append(ele.toInt()).append("m · ")
@@ -216,10 +254,15 @@ class PeakOverlayView @JvmOverloads constructor(
             labelW[i] = maxOf(namePaint.measureText(p.name), distPaint.measureText(dist))
         }
         for (i in 0 until 8) {
-            val br = Math.toRadians(i * 45.0 - declination)
+            val br = Math.toRadians(i * 45.0 - declination + headingOffsetDeg)
             compassDir[i * 2] = sin(br)
             compassDir[i * 2 + 1] = cos(br)
         }
+
+        // 앙각이 큰(크게 보이는) 봉우리부터 자리를 잡도록 순서를 만든다.
+        // 높이를 아직 모르면 앙각이 0이라 원래 순서(가까운 순)가 유지된다.
+        val order = (0 until n).sortedByDescending { labelAngle[it] }
+        drawOrder = IntArray(n) { order[it] }
     }
 
     // ── 그리기 ──
@@ -308,6 +351,7 @@ class PeakOverlayView @JvmOverloads constructor(
         val dispW = imgW * scale
         val fov = Math.toRadians((hfovDeg + fovAdjustDeg).coerceIn(20.0, 140.0))
         val fx = (dispW / 2.0) / tan(fov / 2.0)
+        lastFx = fx
         val cx = w / 2.0
         val cy = h / 2.0
 
@@ -332,8 +376,9 @@ class PeakOverlayView @JvmOverloads constructor(
         val minTop = 34 * dp
         val marginX = 40 * dp
 
-        for (i in peaks.indices) {               // 가까운 순으로 정렬되어 있다
+        for (oi in peaks.indices) {               // 크게 보이는 봉우리부터
             if (slotCount >= maxLabels) break
+            val i = if (oi < drawOrder.size) drawOrder[oi] else oi
             val dim = labelOccluded[i]
             if (dim && hideOccluded) continue    // 앞 능선에 가린 봉우리
 
@@ -384,11 +429,11 @@ class PeakOverlayView @JvmOverloads constructor(
             namePaint.alpha = if (dim) 120 else 255
             distPaint.alpha = if (dim) 110 else 230
 
-            // 봉우리 표시(삼각형) + 연결선
+            // 봉우리 표시 — 아래 꼭짓점이 정상 좌표(sx, sy) 에 정확히 닿는 삼각형
             path.reset()
-            path.moveTo(sx, sy - markerH)
-            path.lineTo(sx - markerH * 0.8f, sy + markerH * 0.5f)
-            path.lineTo(sx + markerH * 0.8f, sy + markerH * 0.5f)
+            path.moveTo(sx, sy)
+            path.lineTo(sx - markerH * 0.7f, sy - markerH)
+            path.lineTo(sx + markerH * 0.7f, sy - markerH)
             path.close()
             canvas.drawPath(path, markerShadow)
             canvas.drawPath(path, markerPaint)
@@ -403,7 +448,18 @@ class PeakOverlayView @JvmOverloads constructor(
             )
         }
 
-        if (slotCount == 0) drawMessage(canvas, "이 방향에는 표시할 봉우리가 없습니다")
+        if (dragging) {
+            // 끌어서 맞추는 중에는 지금 보정값을 보여 준다 (실수로 끌었을 때도 바로 알 수 있게)
+            drawMessage(
+                canvas,
+                String.format(
+                    Locale.KOREA, "방향 보정  %+.1f°   상하 %+.1f°",
+                    headingOffsetDeg, pitchOffsetDeg
+                )
+            )
+        } else if (slotCount == 0) {
+            drawMessage(canvas, "이 방향에는 표시할 봉우리가 없습니다")
+        }
     }
 
     /**
@@ -463,8 +519,51 @@ class PeakOverlayView @JvmOverloads constructor(
 
     // ── 터치 ──
 
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var dragStartHeading = 0.0
+    private var dragStartPitch = 0.0
+
+    /** 마지막으로 그릴 때 쓴 초점거리(px) — 끌어서 보정할 때 각도 환산에 쓴다 */
+    private var lastFx = 1000.0
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                dragging = false
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                val dy = event.y - downY
+                if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                    dragging = true
+                    dragStartHeading = headingOffsetDeg
+                    dragStartPitch = pitchOffsetDeg
+                }
+                if (dragging) {
+                    // 화면에서 끈 픽셀 → 각도 (핀홀 투영의 역산)
+                    headingOffsetDeg = (dragStartHeading + Math.toDegrees(dx / lastFx))
+                        .coerceIn(-MAX_HEADING_OFFSET, MAX_HEADING_OFFSET)
+                    pitchOffsetDeg = (dragStartPitch + Math.toDegrees(-dy / lastFx))
+                        .coerceIn(-MAX_PITCH_OFFSET, MAX_PITCH_OFFSET)
+                    rebuildCache()
+                    requestRedraw()
+                }
+                return true
+            }
+        }
         if (event.action == MotionEvent.ACTION_UP) {
+            if (dragging) {
+                dragging = false
+                onCalibrationChanged?.invoke(headingOffsetDeg, pitchOffsetDeg)
+                return true
+            }
             val x = event.x
             val y = event.y
             var hit: Peak? = null
@@ -501,5 +600,9 @@ class PeakOverlayView @JvmOverloads constructor(
         /** 행렬 9개 성분의 총 변화량 임계값 (약 0.1도) */
         const val MOVE_EPS = 0.004f
         val COMPASS_NAMES = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+        /** 사용자 보정 한계 — 이보다 크게 틀어지면 센서 문제이지 보정으로 덮을 일이 아니다 */
+        const val MAX_HEADING_OFFSET = 45.0
+        const val MAX_PITCH_OFFSET = 15.0
     }
 }

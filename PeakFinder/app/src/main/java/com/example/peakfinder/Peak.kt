@@ -9,13 +9,21 @@ package com.example.peakfinder
  */
 data class Peak(
     val name: String,
-    val lat: Double,
-    val lon: Double,
+    /**
+     * 봉우리 위치.
+     *
+     * 처음에는 장소 검색이 준 대표 좌표(산 입구나 산 중심일 수 있다)지만,
+     * [ElevationResolver] 가 표/DEM 으로 실제 정상을 찾으면 그 좌표로 옮겨진다.
+     * 그래야 마커가 영상 속 진짜 정상 위에 놓인다.
+     */
+    var lat: Double,
+    var lon: Double,
     val address: String = "",
     val category: String = "",
     val source: String = "",             // "kakao" | "naver"
     var elevationM: Double? = null,      // 해발고도(m)
     var elevationSource: String = "",    // "표" | "DEM"
+    var summitShiftM: Double = 0.0,      // 대표 좌표에서 정상까지 옮긴 거리(m)
     var visible: Boolean? = null,        // 가림 판정 결과 (null = 미판정)
     var distanceM: Double = 0.0,         // 현재 위치 기준 (갱신됨)
     var bearingDeg: Double = 0.0         // 진북 기준 방위각 (갱신됨)

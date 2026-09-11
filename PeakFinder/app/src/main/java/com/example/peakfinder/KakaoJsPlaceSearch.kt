@@ -205,6 +205,7 @@ class KakaoJsPlaceSearch(private val activityContext: android.content.Context) {
 
           // 봉우리 이름에 흔히 쓰이는 키워드 + 관광명소(AT4) 카테고리를 함께 훑는다
           var KEYWORDS = ['산', '봉', '봉우리', '고개'];
+          var MAIN_KEYWORDS = ['산', '봉우리'];      // 정확도순으로도 훑을 키워드
           var MAX_PAGE = 3;   // 카카오는 페이지당 15건
 
           function searchPeaks(reqId, lat, lng, radius) {
@@ -250,14 +251,22 @@ class KakaoJsPlaceSearch(private val activityContext: android.content.Context) {
               };
             }
 
-            var opt = { location: loc, radius: radius, sort: kakao.maps.services.SortBy.DISTANCE, size: 15 };
+            var byDistance = { location: loc, radius: radius, sort: kakao.maps.services.SortBy.DISTANCE, size: 15 };
+            // 거리순만 쓰면 가까운 작은 봉우리들이 45건(3페이지)을 다 채워
+            // 멀리 있는 큰 산이 결과에서 잘려 나간다. 정확도순 조회를 함께 돌려
+            // 이름난 산이 빠지지 않게 한다.
+            var byAccuracy = { location: loc, radius: radius, sort: kakao.maps.services.SortBy.ACCURACY, size: 15 };
 
             for (var k = 0; k < KEYWORDS.length; k++) {
               pending++;
-              ps.keywordSearch(KEYWORDS[k], makeCb(), opt);
+              ps.keywordSearch(KEYWORDS[k], makeCb(), byDistance);
+            }
+            for (var k = 0; k < MAIN_KEYWORDS.length; k++) {
+              pending++;
+              ps.keywordSearch(MAIN_KEYWORDS[k], makeCb(), byAccuracy);
             }
             pending++;
-            ps.categorySearch('AT4', makeCb(), opt);   // 관광명소 카테고리
+            ps.categorySearch('AT4', makeCb(), byDistance);   // 관광명소 카테고리
 
             // 콜백이 오지 않는 경우 대비
             setTimeout(done, 9000);

@@ -38,8 +38,8 @@ object NaverLocalSearch {
                 val name = PeakFilter.stripTags(o.optString("title"))
                 val category = o.optString("category")
                 if (!PeakFilter.accept(name, category)) continue
-                val lat = toDegrees(o.optString("mapy")) ?: continue
-                val lon = toDegrees(o.optString("mapx")) ?: continue
+                val lat = toDegrees(o.optString("mapy"), isLat = true) ?: continue
+                val lon = toDegrees(o.optString("mapx"), isLat = false) ?: continue
                 out["$name@$lat,$lon"] = Peak(
                     name = name, lat = lat, lon = lon,
                     address = o.optString("roadAddress").ifBlank { o.optString("address") },
@@ -50,10 +50,22 @@ object NaverLocalSearch {
         return out.values.toList()
     }
 
-    /** 네이버 지역검색의 mapx/mapy 는 WGS84 좌표에 10^7 을 곱한 정수다. */
-    private fun toDegrees(raw: String): Double? {
+    /**
+     * 네이버 지역검색의 mapx/mapy 좌표 변환.
+     *
+     * 현재 API 는 WGS84 좌표에 10^7 을 곱한 정수를 준다(예: 경도 127.0 → 1270000000).
+     * 다만 예전에는 카텍(TM128) 좌표를 주던 시절이 있어서, 값의 크기만 보고 나누면
+     * 엉뚱한 좌표가 만들어질 수 있다. 그래서 변환 후 한반도 범위에 들어올 때만 받아들이고,
+     * 알 수 없는 형식은 그냥 버린다(잘못된 위치에 마커를 찍는 것보다 낫다).
+     */
+    private fun toDegrees(raw: String, isLat: Boolean): Double? {
         val v = raw.trim().toDoubleOrNull() ?: return null
-        val deg = if (v > 1000.0) v / 1e7 else v
-        return if (deg in -180.0..180.0 && deg != 0.0) deg else null
+        val deg = when {
+            v > 1e8 -> v / 1e7          // WGS84 × 10^7
+            v in 30.0..145.0 -> v       // 이미 도 단위
+            else -> return null         // 카텍(TM128) 등 — 변환하지 않는다
+        }
+        val range = if (isLat) 32.0..39.5 else 124.0..132.5
+        return if (deg in range) deg else null
     }
 }

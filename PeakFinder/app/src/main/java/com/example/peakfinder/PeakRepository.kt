@@ -38,6 +38,11 @@ class PeakRepository(
     private val elevationResolver = ElevationResolver(context)
     private val visibilityResolver = VisibilityResolver(context)
 
+    init {
+        // 봉우리 표는 1만 줄이 넘어 첫 파싱에 시간이 걸린다. 미리 백그라운드에서 읽어 둔다.
+        io.execute { elevationResolver.hasTable }
+    }
+
     /** 고도를 가진 표(assets/peaks_kr.csv)가 들어 있는지 */
     fun hasHeightTable() = elevationResolver.hasTable
 
@@ -131,7 +136,7 @@ class PeakRepository(
         io.execute {
             // 1) 높이 먼저 채우고 바로 화면에 반영 (라벨 세로 위치가 정해진다)
             val heightsChanged = try {
-                elevationResolver.resolve(peaks, useDem)
+                elevationResolver.resolve(peaks, useDem, lat, lon)
             } catch (_: Exception) {
                 false
             }
@@ -161,8 +166,25 @@ class PeakRepository(
     /** 중복 제거 + 거리/방위 계산 + 표시 거리 제한 */
     private fun finalize(raw: List<Peak>, lat: Double, lon: Double): List<Peak> {
         val maxDist = Prefs.maxDistanceM(context).toDouble()
+
+        // 표(assets/peaks_kr.csv)가 있으면 표를 먼저 넣는다.
+        //
+        // 카카오 키워드 검색은 거리순 45건이 최대라 주변의 작은 봉우리들이 자리를 채우면
+        // 정작 멀리 있는 큰 산이 결과에서 빠진다. 표는 건수·반경 제한이 없고 좌표도 정상이라
+        // 표가 있으면 표를 주 소스로 삼고, 표에 없는 곳만 장소 검색 결과로 보충한다.
+        val ordered = ArrayList<Peak>(raw.size + 64)
+        val tablePeaks = elevationResolver.tablePeaks(lat, lon, maxDist)
+        ordered.addAll(tablePeaks)
+        if (tablePeaks.isEmpty()) {
+            ordered.addAll(raw)
+        } else {
+            raw.forEach {
+                if (!elevationResolver.coveredByTable(it.name, it.lat, it.lon)) ordered.add(it)
+            }
+        }
+
         val result = ArrayList<Peak>()
-        for (p in raw) {
+        for (p in ordered) {
             p.distanceM = Geo.distanceMeters(lat, lon, p.lat, p.lon)
             p.bearingDeg = Geo.bearingDegrees(lat, lon, p.lat, p.lon)
             if (p.distanceM > maxDist) continue
@@ -174,7 +196,19 @@ class PeakRepository(
             result.add(p)
         }
         result.sortBy { it.distanceM }
-        return if (result.size > 200) result.subList(0, 200).toList() else result
+        // 상한을 거리순으로 자르면 또 큰 산이 잘린다 → 높은 순으로 남기고 다시 거리순 정렬
+        return if (result.size > MAX_PEAKS) {
+            result.sortedByDescending { it.elevationM ?: 0.0 }
+                .take(MAX_PEAKS)
+                .sortedBy { it.distanceM }
+        } else {
+            result
+        }
+    }
+
+    private companion object {
+        /** 화면에 후보로 들고 있을 봉우리 상한 */
+        const val MAX_PEAKS = 200
     }
 
     fun shutdown() {

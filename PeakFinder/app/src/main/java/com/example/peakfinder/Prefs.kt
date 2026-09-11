@@ -15,6 +15,9 @@ object Prefs {
     private const val K_DEM_ELEV = "dem_elevation"
     private const val K_OCCLUSION = "occlusion_check"
     private const val K_HIDE_OCCLUDED = "hide_occluded"
+    private const val K_HEADING_OFF = "heading_offset"
+    private const val K_PITCH_OFF = "pitch_offset"
+    private const val K_GYRO_MODE = "gyro_mode"
 
     private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -63,4 +66,20 @@ object Prefs {
     fun hideOccluded(c: Context) = sp(c).getBoolean(K_HIDE_OCCLUDED, false)
     fun setHideOccluded(c: Context, v: Boolean) =
         sp(c).edit().putBoolean(K_HIDE_OCCLUDED, v).apply()
+
+    /**
+     * 사용자가 화면을 끌어 맞춘 방향 보정(도).
+     * 지자기 오차는 기기·장소마다 달라 자동으로 다 잡히지 않으므로 수동 값을 기억한다.
+     */
+    fun headingOffsetDeg(c: Context) = sp(c).getFloat(K_HEADING_OFF, 0f).toDouble()
+    fun pitchOffsetDeg(c: Context) = sp(c).getFloat(K_PITCH_OFF, 0f).toDouble()
+    fun setCalibration(c: Context, headingDeg: Double, pitchDeg: Double) =
+        sp(c).edit()
+            .putFloat(K_HEADING_OFF, headingDeg.toFloat())
+            .putFloat(K_PITCH_OFF, pitchDeg.toFloat())
+            .apply()
+
+    /** 자이로 우선 모드 — 순간 방위는 자이로로, 지자기는 기준점만 천천히 보정 */
+    fun gyroMode(c: Context) = sp(c).getBoolean(K_GYRO_MODE, false)
+    fun setGyroMode(c: Context, v: Boolean) = sp(c).edit().putBoolean(K_GYRO_MODE, v).apply()
 }
