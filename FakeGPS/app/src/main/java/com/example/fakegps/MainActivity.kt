@@ -74,19 +74,19 @@ class MainActivity : AppCompatActivity() {
     private var lastCenter: GeoPoint? = null
     private var lastMoveTimeMs = 0L
 
-    // ---- Route (auto-move start -> end at a set speed) ---------------------
+    // ---- Route (auto-move through the tapped waypoints at a set speed) -----
 
-    private enum class PickMode { NONE, START, END }
-    private var pickMode = PickMode.NONE
-    private var startPoint: GeoPoint? = null
-    private var endPoint: GeoPoint? = null
-    private var startMarker: Marker? = null
-    private var endMarker: Marker? = null
+    /** "경로 지정" is active: every map tap appends a waypoint. Ends when Auto starts. */
+    private var picking = false
+    private val waypoints = mutableListOf<GeoPoint>()
+    private val waypointMarkers = mutableListOf<Marker>()
     private var routePolyline: List<GeoPoint>? = null
     private var routeLineOverlay: Polyline? = null
+    private var routeEnd: GeoPoint? = null  // where the running path actually ends
     private var routeActive = false
     private var routeSpeedKmh = 20
     private var routeFetchPending = false
+    private var routeFetchSeq = 0           // only the newest fetch may apply its result
     private var activeRoutePath: List<GeoPoint>? = null
     private var mapPanAnimator: ValueAnimator? = null
 
@@ -158,7 +158,7 @@ class MainActivity : AppCompatActivity() {
 
         // The service clears `moving` once it runs off the end of the route.
         if (routeActive && !mv) {
-            arriveAtRouteEnd(endPoint ?: p)
+            arriveAtRouteEnd(routeEnd ?: p)
             return
         }
         updateStatus()
@@ -298,6 +298,10 @@ class MainActivity : AppCompatActivity() {
             beginRoutePicking()
         }
 
+        binding.undoWaypointButton.setOnClickListener {
+            undoLastWaypoint()
+        }
+
         binding.speedMinusButton.setOnClickListener { changeSpeed(-1) }
 
         binding.speedPlusButton.setOnClickListener { changeSpeed(+1) }
@@ -335,26 +339,15 @@ class MainActivity : AppCompatActivity() {
         binding.speedValueText.text = "$routeSpeedKmh km/h"
     }
 
-    // ---- Route picking (tap the map to set start/end points) ---------------
+    // ---- Route picking (tap the map to append waypoints, in order) ----------
 
     private fun handleMapTap(p: GeoPoint): Boolean {
-        return when (pickMode) {
-            PickMode.START -> {
-                setStartPoint(p)
-                pickMode = PickMode.END
-                Toast.makeText(this, "도착점을 지도에서 탭하세요", Toast.LENGTH_SHORT).show()
-                true
-            }
-            PickMode.END -> {
-                setEndPoint(p)
-                pickMode = PickMode.NONE
-                Toast.makeText(this, "출발점/도착점이 설정되었습니다", Toast.LENGTH_SHORT).show()
-                true
-            }
-            PickMode.NONE -> false
-        }
+        if (!picking) return false
+        addWaypoint(p)
+        return true
     }
 
+    /** "경로 지정": clears the old route and starts collecting taps as waypoints. */
     private fun beginRoutePicking() {
         if (routeActive) {
             stopRoute()
@@ -362,40 +355,92 @@ class MainActivity : AppCompatActivity() {
         }
         clearRouteMarkers()
         clearRoutePolyline()
-        startPoint = null
-        endPoint = null
-        routeFetchPending = false // any in-flight fetch is now stale and won't touch this
-        pickMode = PickMode.START
-        Toast.makeText(this, "출발점을 지도에서 탭하세요", Toast.LENGTH_SHORT).show()
+        waypoints.clear()
+        routeEnd = null
+        routeFetchPending = false
+        routeFetchSeq++ // discard any in-flight fetch
+        picking = true
+        Toast.makeText(
+            this,
+            "경로 지정 — 출발점부터 차례로 탭하세요. 다 찍었으면 Auto ON",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
-    private fun setStartPoint(p: GeoPoint) {
-        startPoint = p
-        startMarker?.let { map.overlays.remove(it) }
-        startMarker = createRouteMarker(p, COLOR_ON)
-        map.overlays.add(startMarker)
+    private fun addWaypoint(p: GeoPoint) {
+        waypoints.add(p)
+        val marker = createRouteMarker(p, COLOR_ON)
+        waypointMarkers.add(marker)
+        map.overlays.add(marker)
+        recolorWaypointMarkers()
         map.invalidate()
+
+        if (waypoints.size < 2) {
+            Toast.makeText(this, "출발점 지정됨 — 경유지를 이어서 탭하세요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshRoutePreview()
     }
 
-    private fun setEndPoint(p: GeoPoint) {
-        endPoint = p
-        endMarker?.let { map.overlays.remove(it) }
-        endMarker = createRouteMarker(p, COLOR_MARKER_END)
-        map.overlays.add(endMarker)
+    /** "경로 취소": drops the most recently tapped waypoint and re-routes what's left. */
+    private fun undoLastWaypoint() {
+        if (routeActive) {
+            Toast.makeText(this, "자동 이동 중에는 경로를 바꿀 수 없습니다 (Auto OFF 후 사용)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (waypoints.isEmpty()) {
+            Toast.makeText(this, "취소할 지점이 없습니다", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        waypoints.removeAt(waypoints.lastIndex)
+        map.overlays.remove(waypointMarkers.removeAt(waypointMarkers.lastIndex))
+        recolorWaypointMarkers()
         map.invalidate()
 
-        val start = startPoint ?: return
+        // Undoing is an edit, so keep collecting taps: the next tap replaces what was removed.
+        picking = true
+
+        if (waypoints.size >= 2) {
+            refreshRoutePreview()
+        } else {
+            // Nothing left to route between; drop the preview and any in-flight fetch.
+            routeFetchSeq++
+            routeFetchPending = false
+            clearRoutePolyline()
+        }
+        Toast.makeText(this, "마지막 지점 취소 — 남은 지점 ${waypoints.size}개", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Start is green, the current last point is red, everything between is blue. */
+    private fun recolorWaypointMarkers() {
+        waypointMarkers.forEachIndexed { i, marker ->
+            val tint = when {
+                i == 0 -> COLOR_ON
+                i == waypointMarkers.lastIndex -> COLOR_MARKER_END
+                else -> COLOR_ROUTE_ON
+            }
+            val icon = ContextCompat.getDrawable(this, R.drawable.ic_marker)?.mutate()
+            icon?.setTint(tint)
+            marker.icon = icon
+        }
+    }
+
+    /** Re-routes through every waypoint picked so far, so the preview line stays current. */
+    private fun refreshRoutePreview() {
+        if (waypoints.size < 2) return
+        val chain = waypoints.toList()
+        val seq = ++routeFetchSeq
         clearRoutePolyline()
         routeFetchPending = true
-        Toast.makeText(this, "도로 경로를 계산하는 중...", Toast.LENGTH_SHORT).show()
-        fetchRoadRoute(start, p) { route, error ->
-            if (startPoint !== start || endPoint !== p) return@fetchRoadRoute // stale (points changed meanwhile)
+        fetchRoadRoute(chain) { route, error ->
+            if (seq != routeFetchSeq) return@fetchRoadRoute // a newer tap superseded this one
             routeFetchPending = false
             if (route != null) {
                 routePolyline = route
                 showRoutePolyline(route)
-                Toast.makeText(this, "도로 경로 설정됨 (${route.size}개 지점)", Toast.LENGTH_SHORT).show()
             } else {
+                // Quiet on success — the drawn line is the feedback; only failures need words.
                 Toast.makeText(this, "도로 경로 실패: $error — 직선으로 이동합니다", Toast.LENGTH_LONG).show()
             }
         }
@@ -405,6 +450,9 @@ class MainActivity : AppCompatActivity() {
         val marker = Marker(map)
         marker.setPosition(p)
         marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+        // A marker consumes taps by default; let them fall through so a waypoint can be
+        // placed on top of an existing one.
+        marker.setOnMarkerClickListener { _, _ -> false }
         val icon = ContextCompat.getDrawable(this, R.drawable.ic_marker)?.mutate()
         icon?.setTint(tint)
         marker.icon = icon
@@ -412,30 +460,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearRouteMarkers() {
-        startMarker?.let { map.overlays.remove(it) }
-        endMarker?.let { map.overlays.remove(it) }
-        startMarker = null
-        endMarker = null
+        waypointMarkers.forEach { map.overlays.remove(it) }
+        waypointMarkers.clear()
         map.invalidate()
     }
 
     // ---- Road routing (OSRM demo server — no API key, low-volume use only) ------
 
+    /** Routes through [points] in order (start, waypoints..., end) — OSRM takes them all. */
     private fun fetchRoadRoute(
-        start: GeoPoint,
-        end: GeoPoint,
+        points: List<GeoPoint>,
         onResult: (List<GeoPoint>?, String?) -> Unit
     ) {
+        // OSRM wants lon,lat and a '.' decimal separator regardless of device locale.
+        val coords = points.joinToString(";") {
+            String.format(java.util.Locale.US, "%.6f,%.6f", it.longitude, it.latitude)
+        }
         Thread {
             var route: List<GeoPoint>? = null
             var error: String? = null
             for (host in ROUTING_HOSTS) {
-                // OSRM wants lon,lat and a '.' decimal separator regardless of device locale.
-                val url = String.format(
-                    java.util.Locale.US,
-                    "%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson",
-                    host, start.longitude, start.latitude, end.longitude, end.latitude
-                )
+                val url = "$host/route/v1/driving/$coords?overview=full&geometries=geojson"
                 try {
                     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
@@ -507,10 +552,8 @@ class MainActivity : AppCompatActivity() {
     // ---- Route auto-move (start -> end at the set speed) --------------------
 
     private fun startRoute(): Boolean {
-        val start = startPoint
-        val tappedEnd = endPoint
-        if (start == null || tappedEnd == null) {
-            Toast.makeText(this, "먼저 출발점/도착점을 지정하세요", Toast.LENGTH_SHORT).show()
+        if (waypoints.size < 2) {
+            Toast.makeText(this, "'경로 지정'을 누르고 지도에서 2개 이상 탭하세요", Toast.LENGTH_SHORT).show()
             return false
         }
         if (routeFetchPending) {
@@ -519,11 +562,14 @@ class MainActivity : AppCompatActivity() {
         }
         if (!ensureInjecting()) return false
 
-        // Follow the fetched road route if we have one; otherwise fall back to a straight line.
-        // Copy it so this run is a distinct instance: the service resumes a route it recognises
-        // and starts fresh on one it doesn't, which is exactly what each case needs here.
-        val path = (routePolyline?.takeIf { it.size >= 2 } ?: listOf(start, tappedEnd)).toList()
-        endPoint = path.last() // keep arrival detection aligned with where the path actually ends
+        picking = false // the waypoint list is now fixed for this run
+
+        // Follow the fetched road route if we have one; otherwise run the tapped waypoints as
+        // straight legs. Copy it so this run is a distinct instance: the service resumes a route
+        // it recognises and starts fresh on one it doesn't, which is what each case needs here.
+        val path = (routePolyline?.takeIf { it.size >= 2 } ?: waypoints).toList()
+        val start = path.first()
+        routeEnd = path.last() // keep arrival detection aligned with where the path actually ends
         activeRoutePath = path
 
         currentPoint = start
@@ -536,7 +582,11 @@ class MainActivity : AppCompatActivity() {
         map.controller.animateTo(start)
         mockService?.updateRoute(path, speedMps)
         updateStatus()
-        Toast.makeText(this, "자동 이동 시작 — 도착점까지 이동합니다", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            "자동 이동 시작 — 경유지 ${waypoints.size}곳을 따라 이동합니다",
+            Toast.LENGTH_SHORT
+        ).show()
         return true
     }
 
