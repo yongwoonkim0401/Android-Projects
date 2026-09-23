@@ -61,6 +61,44 @@
             android:textSize="13sp" />
     </RadioGroup>
 
+    <!-- 경사를 재는 지점. 그린은 자리마다 기울기가 달라서 여러 곳을 잰다 -->
+    <RadioGroup
+        android:id="@+id/zones"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="76dp"
+        android:background="#99000000"
+        android:orientation="horizontal"
+        android:padding="4dp">
+
+        <RadioButton
+            android:id="@+id/zone_ball"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingEnd="10dp"
+            android:text="공 옆"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+
+        <RadioButton
+            android:id="@+id/zone_mid"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingEnd="10dp"
+            android:text="중간"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+
+        <RadioButton
+            android:id="@+id/zone_hole"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="홀 옆"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+    </RadioGroup>
+
     <!-- 조준 확대. S23 울트라는 3배·10배가 광학 망원이다 -->
     <Button
         android:id="@+id/btn_zoom"

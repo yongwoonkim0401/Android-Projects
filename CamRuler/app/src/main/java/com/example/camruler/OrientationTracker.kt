@@ -7,6 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.SystemClock
 import android.view.Surface
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.sqrt
@@ -19,11 +20,22 @@ import kotlin.math.sqrt
  *
  *   행0 = 화면 오른쪽,  행1 = 후면 카메라가 보는 방향,  행2 = 화면 위쪽
  *
- * 이 앱이 실제로 쓰는 값은 "카메라가 수평선보다 얼마나 아래를 보는가"(내림각) 하나다.
- * 내림각은 중력 방향만으로 정해지므로 지자기(나침반) 없이도 정확하다. 그래서 기본 센서로
- * 지자기를 쓰지 않는 TYPE_GAME_ROTATION_VECTOR 를 쓴다. 방위각은 절대값이 필요 없고
- * "1차 조준과 2차 조준이 같은 방향인가"를 보는 데만 쓰므로 상대값으로 충분하며,
+ * 이 앱이 거리 계산에 쓰는 값은 "카메라가 수평선보다 얼마나 아래를 보는가"(내림각) 하나다.
+ * 지자기(나침반)는 쓰지 않는다. 그래서 기본 센서로 TYPE_GAME_ROTATION_VECTOR 를 쓴다.
+ * 방위각은 절대값이 필요 없고 화면에 수평선을 그리는 데만 쓰므로 상대값으로 충분하며,
  * 오히려 철제 구조물 근처에서 나침반이 튀는 문제를 피할 수 있다.
+ *
+ * ── 내림각만은 중력 센서에서 직접 받는다 ──
+ *
+ * 회전 벡터는 자이로를 섞어 만든 값이라 손을 따라 즉각 반응하는 대신 **정지 상태의 절대
+ * 정확도가 떨어진다**(수백분의 몇 도씩 치우칠 수 있다). 반면 멈춰 있는 폰의 기울기는
+ * 중력 벡터만으로 0.05° 수준까지 알 수 있다. 거리는 `d = h/tanθ` 라 각도 오차가 거리
+ * 오차로 증폭되므로, 내림각은 회전 행렬에서 꺼내지 않고 중력 센서에서 직접 계산한다.
+ *
+ *   카메라 광축 = 기기 −Z 축 → 올려본각 = asin(−a_z / |a|)
+ *
+ * 대신 손이 움직이는 동안에는 가속도가 섞여 값이 틀어지므로, |a| 가 중력에서 벗어난
+ * 표본은 "흔들림"으로 보고 측정을 막는다.
  */
 class OrientationTracker(
     context: Context,
@@ -37,6 +49,10 @@ class OrientationTracker(
 
     /** 자이로가 없는 기기를 위한 대체 */
     private val fusedSensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+
+    /** 내림각 전용. 중력 방향을 직접 주는 센서(없으면 가속도계) */
+    private val gravitySensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
     /** 자세가 갱신될 때마다 호출된다(메인 스레드) */
     var onUpdate: (() -> Unit)? = null
@@ -57,6 +73,7 @@ class OrientationTracker(
         // 30Hz. 0.4초 창에 12표본이면 흔들림 폭을 재기에 충분하고,
         // 그 이상은 앱 프로세서를 더 자주 깨우는 값만큼 배터리만 쓴다.
         sm.registerListener(this, active, SAMPLE_PERIOD_US)
+        gravitySensor?.let { sm.registerListener(this, it, SAMPLE_PERIOD_US) }
         rotationDirty = true
     }
 
@@ -66,6 +83,7 @@ class OrientationTracker(
             active = null
             samples = 0
             head = 0
+            hasGravity = false
         }
     }
 
@@ -76,9 +94,25 @@ class OrientationTracker(
 
     // ── 각도 ──
 
-    /** 카메라 광축의 올려본각(도). +면 수평선 위, -면 아래를 보고 있다. */
+    /**
+     * 카메라 광축의 올려본각(도). +면 수평선 위, -면 아래를 보고 있다.
+     *
+     * 중력 센서가 있으면 그 값을 쓴다(정지 상태에서 훨씬 정확하다).
+     * 회전 행렬에서 꺼낸 값은 중력 센서가 없는 기기를 위한 대체다.
+     */
     val elevationDeg: Double
-        get() = Math.toDegrees(asin(matrix[7].toDouble().coerceIn(-1.0, 1.0)))
+        get() = if (hasGravity) gravityElevationDeg
+        else Math.toDegrees(asin(matrix[7].toDouble().coerceIn(-1.0, 1.0)))
+
+    /** 중력 벡터로 직접 구한 올려본각(도) */
+    var gravityElevationDeg = 0.0
+        private set
+
+    /** 중력 외의 가속도가 섞여 있는가(손이 움직이는 중) */
+    var accelerating = false
+        private set
+
+    private var hasGravity = false
 
     /** 카메라 광축의 방위각(도). 절대 북쪽이 아니라 센서를 켠 시점 기준의 상대값이다. */
     val azimuthDeg: Double
@@ -167,6 +201,10 @@ class OrientationTracker(
 
     override fun onSensorChanged(event: SensorEvent) {
         val type = event.sensor.type
+        if (type == Sensor.TYPE_GRAVITY || type == Sensor.TYPE_ACCELEROMETER) {
+            onGravity(event)
+            return
+        }
         if (type != Sensor.TYPE_GAME_ROTATION_VECTOR &&
             type != Sensor.TYPE_ROTATION_VECTOR
         ) return
@@ -235,6 +273,35 @@ class OrientationTracker(
         onUpdate?.invoke()
     }
 
+    /**
+     * 중력 벡터에서 카메라 광축의 올려본각을 낸다.
+     * 카메라는 기기 −Z 방향을 보므로, 그 방향과 수평면이 이루는 각은 asin(−a_z/|a|) 다.
+     */
+    private fun onGravity(event: SensorEvent) {
+        val v = event.values
+        if (v.size < 3) return
+        var x = v[0].toDouble()
+        var y = v[1].toDouble()
+        var z = v[2].toDouble()
+        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+            // 가속도계에는 손떨림이 섞여 있어 천천히 따라가게 한다
+            val a = if (hasGravity) 0.15 else 1.0
+            gx += (x - gx) * a
+            gy += (y - gy) * a
+            gz += (z - gz) * a
+            x = gx; y = gy; z = gz
+        }
+        val norm = sqrt(x * x + y * y + z * z)
+        if (norm < 1.0) return
+        gravityElevationDeg = Math.toDegrees(asin((-z / norm).coerceIn(-1.0, 1.0)))
+        accelerating = abs(norm - 9.80665) > ACCEL_LIMIT
+        hasGravity = true
+    }
+
+    private var gx = 0.0
+    private var gy = 0.0
+    private var gz = 0.0
+
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     companion object {
@@ -249,6 +316,9 @@ class OrientationTracker(
 
         /** 이 이상 흔들리면 화면에 흔들림 경고를 띄운다 */
         const val STEADY_LIMIT_DEG = 0.35
+
+        /** |a| 가 중력에서 이만큼(m/s²) 벗어나면 손이 움직이는 중으로 본다 */
+        const val ACCEL_LIMIT = 0.25
 
         /** 두 방위각의 차이(-180..180) */
         fun azimuthDiff(a: Double, b: Double): Double {

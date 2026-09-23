@@ -2,8 +2,13 @@ package com.example.camruler
 
 import android.Manifest
 import android.app.Dialog
+import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -25,6 +30,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -39,6 +46,16 @@ import kotlin.math.tan
 
 /** 퍼팅 한 번을 읽는 세 단계 */
 enum class Step { SLOPE, DISTANCE, LINE }
+
+/**
+ * 경사를 재는 지점. 공에서 홀까지를 0~1 로 보고 그 사이 어디인지를 [at] 로 갖는다.
+ * 그린은 한 장의 평면이 아니라 자리마다 기울기가 다르므로, 여러 지점을 재면 그만큼 정확해진다.
+ */
+enum class Zone(val label: String, val at: Double) {
+    BALL("공 옆", 0.0),
+    MID("중간", 0.5),
+    HOLE("홀 옆", 1.0)
+}
 
 /**
  * 그린에서 퍼팅 라인을 읽는 화면.
@@ -65,7 +82,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hintText: TextView
     private lateinit var zoomButton: Button
     private lateinit var measureButton: Button
+    private lateinit var secondButton: Button
     private lateinit var stepGroup: RadioGroup
+    private lateinit var zoneGroup: RadioGroup
 
     private lateinit var tracker: OrientationTracker
     private lateinit var slopeSensor: GreenSlope
@@ -77,10 +96,20 @@ class MainActivity : AppCompatActivity() {
 
     private var step = Step.SLOPE
 
-    /** 잰 값들 */
-    private var slope: GreenSlope.Reading? = null
+    /** 잰 값들. 경사는 지점별로 따로 담는다. */
+    private val slopes = arrayOfNulls<GreenSlope.Reading>(Zone.values().size)
+    private var zone = Zone.BALL
     private var distance: Geometry.Result? = null
     private var advice: Putt.Advice? = null
+
+    /** 잰 지점들로 만든 경사 분포. 하나도 없으면 평지로 본다. */
+    private fun profile(): Putt.SlopeProfile = Putt.SlopeProfile.of(
+        Zone.values().mapNotNull { z ->
+            slopes[z.ordinal]?.let { Putt.SlopeProfile.Sample(z.at, it.alongGrade, it.crossGrade) }
+        }
+    )
+
+    private fun anySlope() = slopes.any { it != null }
 
     // 센서 갱신마다 읽히는 값이라 설정에서 읽어와 들고 있는다
     private var eyeH = 1.50
@@ -118,7 +147,9 @@ class MainActivity : AppCompatActivity() {
         hintText = findViewById(R.id.hint)
         zoomButton = findViewById(R.id.btn_zoom)
         measureButton = findViewById(R.id.btn_measure)
+        secondButton = findViewById(R.id.btn_manual)
         stepGroup = findViewById(R.id.steps)
+        zoneGroup = findViewById(R.id.zones)
 
         previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
         previewView.implementationMode = PreviewView.ImplementationMode.PERFORMANCE
@@ -144,9 +175,28 @@ class MainActivity : AppCompatActivity() {
             if (next != step) goTo(next)
         }
 
+        zoneGroup.setOnCheckedChangeListener { _, id ->
+            val next = when (id) {
+                R.id.zone_mid -> Zone.MID
+                R.id.zone_hole -> Zone.HOLE
+                else -> Zone.BALL
+            }
+            if (next != zone) {
+                zone = next
+                slopeFirst = null          // 지점을 바꾸면 정밀 측정 1/2 는 무효다
+                updateSlopeStageUi()
+            }
+        }
+
         zoomButton.setOnClickListener { cycleZoom() }
         measureButton.setOnClickListener { measure() }
-        findViewById<Button>(R.id.btn_manual).setOnClickListener { askManualDistance() }
+        // 두 번째 버튼은 단계마다 하는 일이 다르다
+        secondButton.setOnClickListener {
+            if (step == Step.SLOPE) {
+                if (!anySlope()) toast("경사를 한 곳도 재지 않았습니다. 평지로 보고 넘어갑니다")
+                goTo(Step.DISTANCE)
+            } else askManualDistance()
+        }
         findViewById<Button>(R.id.btn_reset).setOnClickListener { resetPutt() }
         findViewById<Button>(R.id.btn_settings).setOnClickListener { showSettings() }
 
@@ -212,6 +262,8 @@ class MainActivity : AppCompatActivity() {
             Step.DISTANCE -> "거리 측정"
             Step.LINE -> "다시 읽기"
         }
+        secondButton.text = if (step == Step.SLOPE) "다음 →" else "거리 입력"
+        zoneGroup.visibility = if (step == Step.SLOPE) View.VISIBLE else View.GONE
         if (step != Step.SLOPE) {
             slopeFirst = null
             puttView.note = null
@@ -224,7 +276,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetPutt() {
-        slope = null
+        slopes.fill(null)
+        zone = Zone.BALL
         distance = null
         advice = null
         calib = null
@@ -268,9 +321,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!Prefs.preciseSlope(this)) {
-            slope = slopeSensor.averageReading()
-            advice = null
-            goTo(Step.DISTANCE)
+            storeSlope(slopeSensor.averageReading())
             return
         }
 
@@ -282,19 +333,32 @@ class MainActivity : AppCompatActivity() {
             toast("1/2 완료 — 폰을 제자리에서 180° 돌려 놓고 다시 측정하세요")
             return
         }
-        val s = GreenSlope.Reading(
-            (first.alongGrade - raw.alongGrade) / 2,
-            (first.crossGrade - raw.crossGrade) / 2
-        )
         // 두 값의 평균은 기기 자신의 기울기다. 다음번 간편 측정을 위해 갱신해 둔다.
         val bx = (first.crossGrade + raw.crossGrade) / 2
         val by = (first.alongGrade + raw.alongGrade) / 2
         if (abs(bx) < 0.08 && abs(by) < 0.08) Prefs.setSlopeBias(this, bx, by)
         slopeFirst = null
-        slope = s
-        advice = null
         loadPrefs()
-        goTo(Step.DISTANCE)
+        storeSlope(
+            GreenSlope.Reading(
+                (first.alongGrade - raw.alongGrade) / 2,
+                (first.crossGrade - raw.crossGrade) / 2
+            )
+        )
+    }
+
+    /**
+     * 잰 경사를 지금 지점에 담고, 아직 안 잰 지점이 있으면 그쪽으로 넘어간다.
+     * 공 옆만 재고 바로 거리로 넘어가도 되고(예전과 같다), 중간·홀 옆까지 재면 그만큼 정확해진다.
+     */
+    private fun storeSlope(reading: GreenSlope.Reading) {
+        slopes[zone.ordinal] = reading
+        advice = null
+        val done = zone
+        Zone.values().firstOrNull { slopes[it.ordinal] == null }?.let { zone = it }
+        updateSlopeStageUi()
+        updateResultText()
+        toast("%s 경사 %.1f%% 를 담았습니다".format(done.label, reading.totalGrade * 100))
     }
 
     /** 정밀 측정 1/2 를 마친 상태 (센서 원본값) */
@@ -303,14 +367,29 @@ class MainActivity : AppCompatActivity() {
     private fun updateSlopeStageUi() {
         val precise = Prefs.preciseSlope(this)
         measureButton.text = when {
-            !precise -> "경사 측정"
-            slopeFirst == null -> "경사 측정 1/2"
-            else -> "경사 측정 2/2"
+            !precise -> "${zone.label} 측정"
+            slopeFirst == null -> "${zone.label} 측정 1/2"
+            else -> "${zone.label} 측정 2/2"
+        }
+        val id = when (zone) {
+            Zone.BALL -> R.id.zone_ball
+            Zone.MID -> R.id.zone_mid
+            Zone.HOLE -> R.id.zone_hole
+        }
+        if (zoneGroup.checkedRadioButtonId != id) findViewById<RadioButton>(id).isChecked = true
+        for (z in Zone.values()) {
+            val done = slopes[z.ordinal] != null
+            findViewById<RadioButton>(
+                when (z) {
+                    Zone.BALL -> R.id.zone_ball
+                    Zone.MID -> R.id.zone_mid
+                    Zone.HOLE -> R.id.zone_hole
+                }
+            ).text = if (done) "${z.label} ✓" else z.label
         }
         puttView.note = when {
-            !precise -> null
-            slopeFirst == null -> "① 지금 자리에서 측정"
-            else -> "② 폰을 제자리에서 180° 돌려 놓고 측정"
+            precise && slopeFirst != null -> "② 폰을 제자리에서 180° 돌려 놓고 측정"
+            else -> "${zone.label} 에 폰을 놓고 측정"
         }
         updateHint()
     }
@@ -324,7 +403,7 @@ class MainActivity : AppCompatActivity() {
         val aim = tracker.recentAim(400L)
         val dep = -(aim.elDeg + tiltOff)
         val sigma = Geometry.aimSigmaDeg(aim.jitterDeg)
-        val r = Geometry.distanceOnSlope(eyeH, dep, slope?.alongGrade ?: 0.0, sigma)
+        val r = Geometry.distanceOnSlope(eyeH, dep, profile().meanAlong, sigma)
         if (r == null) {
             toast("홀 바닥을 조준하세요. 수평에 가까우면 거리를 낼 수 없습니다")
             return
@@ -360,15 +439,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun solveLine() {
         val d = distance
-        val s = slope
-        advice = if (d == null) null
-        else Putt.solve(d.distanceM, s?.alongGrade ?: 0.0, s?.crossGrade ?: 0.0, stimp, margin)
+        advice = if (d == null) null else Putt.solve(d.distanceM, profile(), stimp, margin)
     }
 
     // ── 화면 표시 ──
 
     private fun updateResultText() {
-        val s = slope
+        val s = slopes[zone.ordinal] ?: slopes.firstOrNull { it != null }
         val d = distance
         val a = advice
         resultText.text = when {
@@ -386,12 +463,17 @@ class MainActivity : AppCompatActivity() {
             step == Step.DISTANCE && d != null ->
                 "거리 %s ±%s".format(Geometry.fmtM(d.distanceM), Geometry.fmtErr(d.distErrM))
 
-            step == Step.SLOPE && s != null ->
-                "경사 %.1f%% (%s %.1f%% · %s %.1f%%)".format(
-                    s.totalGrade * 100,
-                    if (s.alongGrade >= 0) "오르막" else "내리막", abs(s.alongGrade) * 100,
-                    if (s.crossGrade >= 0) "오른쪽 높음" else "왼쪽 높음", abs(s.crossGrade) * 100
+            step == Step.SLOPE && s != null -> {
+                val done = Zone.values().filter { slopes[it.ordinal] != null }
+                    .joinToString(" / ") {
+                        "%s %.1f%%".format(it.label, slopes[it.ordinal]!!.totalGrade * 100)
+                    }
+                val p = profile()
+                "$done   ·   평균 %s %.1f%% · %s %.1f%%".format(
+                    if (p.meanAlong >= 0) "오르막" else "내리막", abs(p.meanAlong) * 100,
+                    if (p.meanCross >= 0) "오른쪽 높음" else "왼쪽 높음", abs(p.meanCross) * 100
                 )
+            }
 
             else -> "—"
         }
@@ -408,14 +490,14 @@ class MainActivity : AppCompatActivity() {
             step == Step.SLOPE -> {
                 val stage = if (!Prefs.preciseSlope(this)) ""
                 else if (slopeFirst == null) " (1/2)" else " · 180° 돌려서 (2/2)"
-                "폰 윗변이 홀을 향하게 그린 위에 내려놓으세요$stage · 그린 %.0f피트".format(stimp)
+                "${zone.label} 에 폰 윗변이 홀을 향하게 내려놓으세요$stage · 여러 지점을 잴수록 정확합니다"
             }
 
             step == Step.DISTANCE -> {
-                val s = slope
-                val slopeNote = if (s == null) "경사 미측정" else
+                val p = profile()
+                val slopeNote = if (!anySlope()) "경사 미측정" else
                     "%s %.1f%%".format(
-                        if (s.alongGrade >= 0) "오르막" else "내리막", abs(s.alongGrade) * 100
+                        if (p.meanAlong >= 0) "오르막" else "내리막", abs(p.meanAlong) * 100
                     )
                 "공 바로 뒤에 서서 홀 안쪽 바닥을 조준 · $slopeNote · 카메라 %.2f m".format(eyeH)
             }
@@ -462,9 +544,10 @@ class MainActivity : AppCompatActivity() {
         val aim = tracker.recentAim(300L)
         val dep = -(aim.elDeg + tiltOff)
         val sigma = Geometry.aimSigmaDeg(aim.jitterDeg)
-        overlay.steady = aim.jitterDeg < OrientationTracker.STEADY_LIMIT_DEG
+        overlay.steady =
+            aim.jitterDeg < OrientationTracker.STEADY_LIMIT_DEG && !tracker.accelerating
         overlay.reticleText = if (calib != null) "보정 조준 중" else {
-            val r = Geometry.distanceOnSlope(eyeH, dep, slope?.alongGrade ?: 0.0, sigma)
+            val r = Geometry.distanceOnSlope(eyeH, dep, profile().meanAlong, sigma)
             if (r == null) "홀 바닥을 조준하세요" else Geometry.fmtM(r.distanceM)
         }
     }
@@ -617,7 +700,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val provider = future.get()
                 cameraProvider = provider
-                val preview = Preview.Builder()
+                val builder = Preview.Builder()
                     .setResolutionSelector(
                         ResolutionSelector.Builder()
                             .setResolutionStrategy(
@@ -629,7 +712,8 @@ class MainActivity : AppCompatActivity() {
                             .build()
                     )
                     .setTargetFrameRate(Range(15, 20))
-                    .build()
+                applyStabilization(builder)
+                val preview = builder.build()
                 preview.targetRotation = displayRotation()
                 preview.setSurfaceProvider(previewView.surfaceProvider)
                 provider.unbindAll()
@@ -640,10 +724,73 @@ class MainActivity : AppCompatActivity() {
                 applyZoom(zoomRatio)
                 scheduleGeometryUpdate(6)
             } catch (e: Exception) {
+                // 손떨림 보정 끄기를 받아들이지 않는 기기라면 그것만 빼고 한 번 더 시도한다.
+                // 조준이 조금 덜 정확해질 뿐, 카메라가 안 열리는 것보다는 낫다.
+                if (Prefs.disableStabilization(this) && !stabilizationFallback) {
+                    stabilizationFallback = true
+                    toast("이 기기가 손떨림 보정 끄기를 거부해 기본 설정으로 다시 엽니다")
+                    startCamera()
+                    return@addListener
+                }
                 toast("카메라를 열 수 없습니다: ${e.message}")
             }
         }, ContextCompat.getMainExecutor(this))
     }
+
+    /**
+     * 손떨림 보정을 끈다.
+     *
+     * 이 앱의 거리 계산은 "화면 정중앙이 곧 카메라 광축"이고 "그 광축의 기울기가 곧 기기의
+     * 기울기"라는 두 가정 위에 있다. 그런데 **OIS 는 렌즈(또는 프리즘)를 물리적으로 움직여
+     * 광축 자체를 흔들림 반대 방향으로 꺾는 장치**다. 기기가 기울어도 영상이 안 움직이게
+     * 만드는 것이 목적이니, 정확히 저 가정을 깨뜨린다. 보정 범위가 1° 안팎이라
+     * 8 m 앞에서는 10% 가 넘는 거리 오차가 될 수 있다. 영상 흔들림 보정(EIS)은 한술 더 떠
+     * 프레임을 잘라 옮기므로 화면 중앙이 광축과 어긋난다.
+     *
+     * 그래서 조준 중에는 둘 다 끈다. 대신 화면은 더 떨려 보이므로,
+     * 10배로 조준하기가 너무 힘들면 설정에서 되돌릴 수 있게 해 두었다.
+     */
+    @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
+    private fun applyStabilization(builder: Preview.Builder) {
+        // 끄지 않을 때는 **아무것도 건드리지 않는다**. 기기 기본값을 그대로 두는 것이 가장 안전하다.
+        // (OIS 가 없는 렌즈에 ON 을 넣는 것처럼, 지원하지 않는 값을 넣는 쪽이 오히려 위험하다)
+        if (!Prefs.disableStabilization(this) || stabilizationFallback) return
+
+        val ext = Camera2Interop.Extender(builder)
+        // 영상 흔들림 보정은 OFF 가 필수 모드라 어느 기기에서나 받아들인다
+        ext.setCaptureRequestOption(
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+        )
+        // OIS 는 기기가 "켜고 끌 수 있다"고 밝힌 경우에만 끈다
+        if (oisCanBeDisabled()) {
+            ext.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
+        }
+    }
+
+    /** 후면 카메라가 OIS 를 갖고 있고 끌 수도 있다고 밝히는가 */
+    private fun oisCanBeDisabled(): Boolean = try {
+        val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val id = cm.cameraIdList.firstOrNull {
+            cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK
+        }
+        val modes = id?.let {
+            cm.getCameraCharacteristics(it)
+                .get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        }
+        modes != null &&
+                modes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF) &&
+                modes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** 손떨림 보정 끄기를 거부하는 기기에서 한 번 물러서기 위한 표시 */
+    private var stabilizationFallback = false
 
     private fun stopCamera() {
         if (boundPreview == null && camera == null) return
@@ -827,6 +974,9 @@ class MainActivity : AppCompatActivity() {
         val bias = view.findViewById<TextView>(R.id.bias_value)
         val precise = view.findViewById<android.widget.CheckBox>(R.id.precise_slope)
         precise.isChecked = Prefs.preciseSlope(this)
+        val noOis = view.findViewById<android.widget.CheckBox>(R.id.no_ois)
+        noOis.isChecked = Prefs.disableStabilization(this)
+        val oisWas = noOis.isChecked
         val stimpBar = view.findViewById<SeekBar>(R.id.stimp)
         val stimpValue = view.findViewById<TextView>(R.id.stimp_value)
         val marginBar = view.findViewById<SeekBar>(R.id.margin)
@@ -890,6 +1040,12 @@ class MainActivity : AppCompatActivity() {
                 else toast("카메라 높이는 0.2~3.0 m 사이여야 합니다")
             }
             Prefs.setPreciseSlope(this, precise.isChecked)
+            Prefs.setDisableStabilization(this, noOis.isChecked)
+            // 손떨림 보정은 카메라를 다시 붙여야 바뀐다
+            if (noOis.isChecked != oisWas) {
+                stabilizationFallback = false
+                stopCamera()
+            }
             Prefs.setStimpFeet(this, 6f + stimpBar.progress * 0.5f)
             Prefs.setHoleMarginM(this, (marginBar.progress + 10) / 100f)
             Prefs.setFovAdjustDeg(this, fovBar.progress - 15)

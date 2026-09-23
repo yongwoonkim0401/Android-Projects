@@ -34,8 +34,11 @@ import kotlin.math.tan
  */
 object Geometry {
 
-    /** 자세 센서 자체의 각도 잡음(도). 손 흔들림 폭과 합쳐서 쓴다. */
-    const val SENSOR_SIGMA_DEG = 0.25
+    /**
+     * 자세 센서 자체의 각도 잡음(도). 손 흔들림 폭과 합쳐서 쓴다.
+     * 내림각을 중력 벡터에서 직접 받으므로(회전 벡터 융합값이 아니라) 이 값이 작다.
+     */
+    const val SENSOR_SIGMA_DEG = 0.10
 
     /** 카메라 높이를 사용자가 재면서 생기는 오차(m) */
     const val HEIGHT_SIGMA_M = 0.02

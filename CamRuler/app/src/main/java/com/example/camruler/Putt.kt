@@ -38,6 +38,77 @@ import kotlin.math.tan
  */
 object Putt {
 
+    /**
+     * 공에서 홀까지의 경사 분포.
+     *
+     * 그린은 한 장의 평면이 아니다. 공 옆은 평평한데 홀 근처만 흘러내리는 경우가 흔하다.
+     * 그래서 여러 지점에서 잰 경사를 **공(0) ~ 홀(1) 사이의 위치**에 놓고 그 사이를 직선으로
+     * 잇는다. 적분할 때 공이 지금 있는 자리의 경사를 그때그때 꺼내 쓴다.
+     *
+     * 잰 지점이 하나뿐이면 예전처럼 전 구간 같은 경사로 본다.
+     */
+    class SlopeProfile private constructor(
+        private val ts: DoubleArray,
+        private val alongs: DoubleArray,
+        private val crosses: DoubleArray
+    ) {
+        class Sample(val at: Double, val alongGrade: Double, val crossGrade: Double)
+
+        val count: Int get() = ts.size
+
+        /** 위치 [t](0=공, 1=홀)에서의 오르막 경사 */
+        fun alongAt(t: Double): Double = interp(t, alongs)
+
+        /** 위치 [t] 에서의 좌우 경사 */
+        fun crossAt(t: Double): Double = interp(t, crosses)
+
+        /** 구간 평균. 오르내림은 총 높이차만 문제라 평균이면 충분하다. */
+        val meanAlong: Double = mean(alongs)
+        val meanCross: Double = mean(crosses)
+
+        /** 좌우 경사가 구간마다 얼마나 다른가(이중 브레이크 판단용) */
+        val crossSpread: Double =
+            if (crosses.size < 2) 0.0 else (crosses.max() - crosses.min())
+
+        private fun interp(t: Double, v: DoubleArray): Double {
+            if (ts.size == 1) return v[0]
+            if (t <= ts[0]) return v[0]
+            if (t >= ts[ts.size - 1]) return v[v.size - 1]
+            for (i in 1 until ts.size) {
+                if (t <= ts[i]) {
+                    val f = (t - ts[i - 1]) / (ts[i] - ts[i - 1])
+                    return v[i - 1] + (v[i] - v[i - 1]) * f
+                }
+            }
+            return v[v.size - 1]
+        }
+
+        private fun mean(v: DoubleArray): Double {
+            if (ts.size == 1) return v[0]
+            var s = 0.0
+            for (i in 0..MEAN_STEPS) s += interp(i.toDouble() / MEAN_STEPS, v)
+            return s / (MEAN_STEPS + 1)
+        }
+
+        companion object {
+            private const val MEAN_STEPS = 64
+
+            val FLAT = SlopeProfile(
+                doubleArrayOf(0.0), doubleArrayOf(0.0), doubleArrayOf(0.0)
+            )
+
+            fun of(samples: List<Sample>): SlopeProfile {
+                if (samples.isEmpty()) return FLAT
+                val sorted = samples.sortedBy { it.at }
+                return SlopeProfile(
+                    DoubleArray(sorted.size) { sorted[it].at },
+                    DoubleArray(sorted.size) { sorted[it].alongGrade },
+                    DoubleArray(sorted.size) { sorted[it].crossGrade }
+                )
+            }
+        }
+    }
+
     private const val G = 9.80665
 
     /** 스팀프미터가 공을 내보내는 속도(m/s) */
@@ -57,8 +128,7 @@ object Putt {
 
     class Advice(
         val lengthM: Double,
-        val alongGrade: Double,
-        val crossGrade: Double,
+        val profile: SlopeProfile,
         /** 홀에서 얼마나 옆을 겨냥해야 하는가(m). + 오른쪽 */
         val aimOffsetM: Double,
         /** 공에서 본 조준 방향(도). + 오른쪽 */
@@ -74,6 +144,8 @@ object Putt {
         val warning: String?
     ) {
         val aimRight: Boolean get() = aimOffsetM >= 0
+        val meanAlong: Double get() = profile.meanAlong
+        val meanCross: Double get() = profile.meanCross
     }
 
     /**
@@ -82,8 +154,7 @@ object Putt {
      */
     fun solve(
         lengthM: Double,
-        alongGrade: Double,
-        crossGrade: Double,
+        profile: SlopeProfile,
         stimpFeet: Double,
         marginM: Double
     ): Advice? {
@@ -91,41 +162,42 @@ object Putt {
         val a = deceleration(stimpFeet)
         val vHole = sqrt(2 * a * marginM.coerceIn(0.05, 2.0))
 
-        // 내리막이 너무 급하면 공이 스스로 멈추지 못한다
-        val slopePull = ROLL * G * hypot(alongGrade, crossGrade)
+        // 내리막이 너무 급하면 공이 스스로 멈추지 못한다(홀 근처 경사로 본다)
+        val slopePull = ROLL * G * hypot(profile.alongAt(1.0), profile.crossAt(1.0))
         val unstoppable = slopePull >= a
 
         var lo = -70.0
         var hi = 70.0
-        var missLo = backRoll(lengthM, alongGrade, crossGrade, a, vHole, lo)?.miss
-        val missHi = backRoll(lengthM, alongGrade, crossGrade, a, vHole, hi)?.miss
+        var missLo = backRoll(lengthM, profile, a, vHole, lo)?.miss
+        val missHi = backRoll(lengthM, profile, a, vHole, hi)?.miss
         if (missLo == null || missHi == null || missLo * missHi > 0) return null
         repeat(46) {
             val mid = (lo + hi) / 2
-            val m = backRoll(lengthM, alongGrade, crossGrade, a, vHole, mid)?.miss ?: return null
+            val m = backRoll(lengthM, profile, a, vHole, mid)?.miss ?: return null
             if (m * missLo!! > 0) {
                 lo = mid; missLo = m
             } else hi = mid
         }
-        val shot = backRoll(lengthM, alongGrade, crossGrade, a, vHole, (lo + hi) / 2) ?: return null
+        val shot = backRoll(lengthM, profile, a, vHole, (lo + hi) / 2) ?: return null
         if (!shot.hit) return null
 
         val flatEq = shot.speed * shot.speed / (2 * a)
         val warning = when {
             unstoppable -> "이 경사에서는 공이 홀 근처에서 멈추지 않습니다. 아래쪽으로 크게 돌려 치세요"
             abs(shot.aimDeg) > 30.0 -> "휘어짐이 매우 큽니다. 경사와 거리를 다시 확인하세요"
+            profile.crossSpread > 0.015 ->
+                "구간마다 좌우 경사가 많이 다릅니다(이중 브레이크). 그림의 곡선을 보고 치세요"
             else -> null
         }
         return Advice(
             lengthM = lengthM,
-            alongGrade = alongGrade,
-            crossGrade = crossGrade,
+            profile = profile,
             aimOffsetM = lengthM * tan(Math.toRadians(shot.aimDeg)),
             aimAngleDeg = shot.aimDeg,
             launchSpeed = shot.speed,
             flatEquivalentM = flatEq,
-            riseM = lengthM * alongGrade,
-            path = forwardPath(lengthM, alongGrade, crossGrade, a, shot.speed, shot.aimDeg),
+            riseM = lengthM * profile.meanAlong,
+            path = forwardPath(lengthM, profile, a, shot.speed, shot.aimDeg),
             warning = warning
         )
     }
@@ -140,7 +212,7 @@ object Putt {
      *         궤적이 공에 가장 가까웠던 지점의 속도·방향
      */
     private fun backRoll(
-        length: Double, alongGrade: Double, crossGrade: Double,
+        length: Double, profile: SlopeProfile,
         a: Double, vHole: Double, arrivalDeg: Double
     ): Shot? {
         val psi = Math.toRadians(arrivalDeg)
@@ -148,8 +220,6 @@ object Putt {
         var py = 0.0
         var ux = -vHole * cos(psi)
         var uy = -vHole * sin(psi)
-        val agx = -ROLL * G * alongGrade
-        val agy = -ROLL * G * crossGrade
 
         var best = Double.MAX_VALUE
         var bux = 0.0
@@ -162,6 +232,10 @@ object Putt {
         for (i in 0 until MAX_STEPS) {
             val sp = hypot(ux, uy)
             if (sp < 1e-6 || sp > 15.0) break
+            // 지금 있는 자리의 경사를 꺼내 쓴다
+            val t = (px / length).coerceIn(0.0, 1.0)
+            val agx = -ROLL * G * profile.alongAt(t)
+            val agy = -ROLL * G * profile.crossAt(t)
             ux += (a * ux / sp + agx) * DT
             uy += (a * uy / sp + agy) * DT
             px += ux * DT
@@ -183,7 +257,7 @@ object Putt {
 
     /** 찾은 해로 정방향으로 굴려 그림용 궤적을 만든다 */
     private fun forwardPath(
-        length: Double, alongGrade: Double, crossGrade: Double,
+        length: Double, profile: SlopeProfile,
         a: Double, speed: Double, aimDeg: Double
     ): FloatArray {
         val th = Math.toRadians(aimDeg)
@@ -191,13 +265,14 @@ object Putt {
         var vy = speed * sin(th)
         var px = 0.0
         var py = 0.0
-        val agx = -ROLL * G * alongGrade
-        val agy = -ROLL * G * crossGrade
         val out = ArrayList<Float>(256)
         out.add(0f); out.add(0f)
         for (i in 0 until MAX_STEPS) {
             val sp = hypot(vx, vy)
             if (sp < 0.02) break
+            val t = (px / length).coerceIn(0.0, 1.0)
+            val agx = -ROLL * G * profile.alongAt(t)
+            val agy = -ROLL * G * profile.crossAt(t)
             vx += (-a * vx / sp + agx) * DT
             vy += (-a * vy / sp + agy) * DT
             px += vx * DT

@@ -13,6 +13,7 @@ object Prefs {
     private const val K_STIMP = "stimp_feet"
     private const val K_MARGIN = "hole_margin_m"
     private const val K_PRECISE = "precise_slope"
+    private const val K_NO_OIS = "disable_stabilization"
     private const val K_BIAS_X = "slope_bias_x"
     private const val K_BIAS_Y = "slope_bias_y"
 
@@ -53,6 +54,17 @@ object Prefs {
     /** 홀이 없었다면 지나쳐 굴렀을 거리(m). 세기의 기준이다. */
     fun holeMarginM(c: Context) = sp(c).getFloat(K_MARGIN, 0.35f)
     fun setHoleMarginM(c: Context, v: Float) = sp(c).edit().putFloat(K_MARGIN, v).apply()
+
+    /**
+     * 조준 중 손떨림 보정(OIS·EIS)을 끌지.
+     *
+     * OIS 는 렌즈를 물리적으로 움직여 광축을 흔들림 반대로 꺾는 장치라, "화면 중앙이 광축이고
+     * 그 기울기가 기기의 기울기"라는 이 앱의 가정을 깨뜨린다. 끄면 각도가 정확해지는 대신
+     * 화면이 더 떨려 보인다. 10배로 조준하기 힘들면 되돌릴 수 있게 설정으로 뺐다.
+     */
+    fun disableStabilization(c: Context) = sp(c).getBoolean(K_NO_OIS, true)
+    fun setDisableStabilization(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean(K_NO_OIS, v).apply()
 
     /**
      * 경사를 180° 돌려 두 번 재서 구할지.

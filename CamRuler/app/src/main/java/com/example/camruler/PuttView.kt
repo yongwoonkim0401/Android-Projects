@@ -242,8 +242,14 @@ class PuttView @JvmOverloads constructor(
         // 그린 바닥
         canvas.drawRect(0f, 0f, w, h - 30 * dp, greenPaint)
 
-        // 내리막 방향 화살표(좌상단 작게)
-        drawFallArrow(canvas, 34 * dp, 40 * dp, 20 * dp, a.alongGrade, a.crossGrade)
+        // 잰 지점마다 그 자리의 내리막 방향을 표시한다. 구간마다 경사가 다르면 눈에 보인다.
+        val marks = if (a.profile.count > 1) doubleArrayOf(0.0, 0.5, 1.0) else doubleArrayOf(0.5)
+        for (t in marks) {
+            drawFallArrow(
+                canvas, sx(0.0) - 30 * dp, sy(a.lengthM * t), 13 * dp,
+                a.profile.alongAt(t), a.profile.crossAt(t)
+            )
+        }
 
         // 공 → 홀 직선
         canvas.drawLine(sx(0.0), sy(0.0), sx(0.0), sy(a.lengthM), straightPaint)
@@ -292,8 +298,8 @@ class PuttView @JvmOverloads constructor(
         arrowPaint.style = Paint.Style.STROKE
         arrowPaint.strokeWidth = 3f * dp
         canvas.drawLine(cx, cy, ex, ey, arrowPaint)
-        smallText.textAlign = Paint.Align.LEFT
-        canvas.drawText("내리막 %.1f%%".format(total * 100), cx + r + 6 * dp, cy + 4 * dp, smallText)
+        smallText.textAlign = Paint.Align.RIGHT
+        canvas.drawText("%.1f%%".format(total * 100), cx - r - 4 * dp, cy + 4 * dp, smallText)
         smallText.textAlign = Paint.Align.CENTER
     }
 }

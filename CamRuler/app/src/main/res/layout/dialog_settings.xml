@@ -64,6 +64,25 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
+            android:text="조준 정확도"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/no_ois"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="손떨림 보정(OIS) 끄기" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="OIS 는 렌즈를 움직여 광축을 흔들림 반대로 꺾습니다. 기기 기울기와 조준 방향이 어긋나 거리가 틀어지므로 끄는 쪽이 정확합니다. 대신 화면이 더 떨려 보이니, 10배로 조준하기 힘들면 다시 켜세요."
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
             android:text="경사 정밀 측정"
             android:textStyle="bold" />
 
