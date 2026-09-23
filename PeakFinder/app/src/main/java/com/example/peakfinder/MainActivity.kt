@@ -54,6 +54,10 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private lateinit var repo: PeakRepository
 
     private var boundPreview: Preview? = null
+    private var boundCamera: androidx.camera.core.Camera? = null
+
+    /** 현재 카메라 줌 배율 — 멀리 있는 산을 확대해 확인하고, 정렬도 그만큼 정밀해진다 */
+    private var overlayZoom = 1f
     private var locationManager: LocationManager? = null
     private var lastLocation: Location? = null
     private var peaks: List<Peak> = emptyList()
@@ -106,6 +110,18 @@ class MainActivity : AppCompatActivity(), LocationListener {
             updateStatus(force = true)
         }
 
+        overlay.setMinElevation(Prefs.minElevationM(this))
+        overlay.onAlignTap = { bearingMag, elevDeg -> applyAlign(bearingMag, elevDeg) }
+        overlay.onZoomRequest = { applyZoom(it) }
+
+        findViewById<Button>(R.id.btn_align).setOnClickListener {
+            if (overlay.aligning) {
+                overlay.cancelAlign()
+                Toast.makeText(this, "맞추기를 취소했습니다", Toast.LENGTH_SHORT).show()
+            } else {
+                showAlignMenu()
+            }
+        }
         findViewById<Button>(R.id.btn_refresh).setOnClickListener { refreshPeaks(force = true) }
         findViewById<Button>(R.id.btn_list).setOnClickListener { showPeakList() }
         findViewById<Button>(R.id.btn_settings).setOnClickListener { showSettings() }
@@ -133,6 +149,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
         super.onPause()
         tracker.stop()
         overlay.pause()
+        overlay.cancelAlign()
         jsSearch.setIdle(true)
         try {
             locationManager?.removeUpdates(this)
@@ -204,8 +221,12 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 preview.targetRotation = displayRotation()
                 preview.setSurfaceProvider(previewView.surfaceProvider)
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+                boundCamera = null
+                boundCamera = provider.bindToLifecycle(
+                    this, CameraSelector.DEFAULT_BACK_CAMERA, preview
+                )
                 boundPreview = preview
+                applyZoom(overlayZoom)          // 화면 회전 등으로 다시 묶여도 배율 유지
                 scheduleGeometryUpdate(6)
             } catch (e: Exception) {
                 Toast.makeText(this, "카메라를 열 수 없습니다: ${e.message}", Toast.LENGTH_LONG).show()
@@ -246,6 +267,21 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val imgH = if (res == null) 960 else if (swap) res.width else res.height
         val hfov = if (swap) fov.verticalDeg else fov.horizontalDeg
         overlay.setPreviewGeometry(imgW, imgH, hfov)
+    }
+
+    /**
+     * 두 손가락 확대. 카메라에 배율을 적용하고, 오버레이의 초점거리도 같은 배율로 늘려
+     * 라벨이 확대된 영상과 계속 맞도록 한다.
+     */
+    private fun applyZoom(requested: Float) {
+        val camera = boundCamera ?: return
+        val state = camera.cameraInfo.zoomState.value
+        val min = state?.minZoomRatio ?: 1f
+        val max = state?.maxZoomRatio ?: 1f
+        val ratio = requested.coerceIn(maxOf(1f, min), maxOf(1f, max))
+        overlayZoom = ratio
+        camera.cameraControl.setZoomRatio(ratio)
+        overlay.setZoomRatio(ratio)
     }
 
     @Suppress("DEPRECATION")
@@ -337,7 +373,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
             tracker.expectedFieldUt = field.fieldStrength / 1000f
         }
         // 봉우리 앙각 계산에는 타원체고가 아니라 해발고도(MSL)가 필요하다
-        overlay.setObserver(Elevation.observerMsl(location), declination)
+        overlay.setObserver(Elevation.observerMsl(location), effectiveDeclination())
 
         // 거리/방위는 현재 위치 기준으로 다시 계산
         peaks.forEach {
@@ -378,7 +414,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 // 고도·가림 판정이 채워지면 라벨 내용과 세로 위치를 다시 계산한다
                 if (peaks === updated) {
                     // 판정에 쓴 눈높이 고도와 라벨 앙각 계산을 같은 값으로 맞춘다
-                    repo.observerEyeM?.let { overlay.setObserver(it, declination) }
+                    repo.observerEyeM?.let { overlay.setObserver(it, effectiveDeclination()) }
                     overlay.onDistancesChanged()
                     updateStatus(force = true)
                 }
@@ -424,13 +460,16 @@ class MainActivity : AppCompatActivity(), LocationListener {
             if (loc.accuracy > POOR_ACCURACY_M) sb.append(" ⚠ 가까운 산 방향 부정확")
         }
         if (tracker.hasData) {
-            val az = tracker.cameraAzimuthDeg
+            // 센서값(자북)이 아니라 **보정까지 반영한 진북 기준 방위**를 보여 준다.
+            // 화면 가운데가 가리키는 진짜 방위라, 지도·나침반과 바로 비교할 수 있다.
+            val az = (tracker.cameraAzimuthDeg + effectiveDeclination() -
+                    overlay.headingOffsetDeg + 360.0) % 360.0
             sb.append(String.format(Locale.KOREA, " · %s %.0f°", Geo.compassName(az), az))
         }
         if (searching) {
             sb.append(" · 검색 중")
         } else {
-            sb.append(" · 봉우리 ${peaks.size}")
+            sb.append(" · 봉우리 ${shownPeaks().size}")
             val hidden = peaks.count { it.visible == false }
             if (hidden > 0) sb.append("(가림 $hidden)")
         }
@@ -450,6 +489,220 @@ class MainActivity : AppCompatActivity(), LocationListener {
         if (text != lastStatusText) {
             lastStatusText = text
             statusText.text = text
+        }
+    }
+
+    // ── 방위 맞추기 ──
+    //
+    // 지자기 센서로는 몇 도 단위 오차를 없앨 수 없다. 그래서 **방위를 이미 아는 대상**을
+    // 기준으로 삼는다. 화면에서 그 대상이 실제로 보이는 지점을 누르면, 눌린 좌표를
+    // 방향 벡터로 되돌려 "센서가 말하는 방위"와 "진짜 방위"의 차이를 그대로 보정값으로 쓴다.
+
+    /**
+     * 실제로 적용할 편각.
+     *
+     * 회전 벡터 센서가 이미 진북을 주는 기기에서는 편각을 빼면 안 된다
+     * (빼면 화면 전체가 편각만큼 통째로 돌아간다).
+     */
+    private fun effectiveDeclination() = if (Prefs.applyDeclination(this)) declination else 0.0
+
+    /** 맞추기 기준: 진북 기준 방위각(도), 앙각(도, 모르면 null), 이름 */
+    private var alignBearingTrue = 0.0
+    private var alignElevationDeg: Double? = null
+    private var alignLabel = ""
+
+    private fun showAlignMenu() {
+        val loc = lastLocation
+        val sun = loc?.let { SolarPosition.compute(it.latitude, it.longitude, System.currentTimeMillis()) }
+
+        val sunText = when {
+            sun == null -> "태양으로 맞추기 — 위치를 확인한 뒤 쓸 수 있습니다"
+            !sun.usable -> String.format(
+                Locale.KOREA, "태양으로 맞추기 — 지금은 해가 너무 낮습니다 (고도 %.0f°)", sun.elevationDeg
+            )
+            else -> String.format(
+                Locale.KOREA, "태양으로 맞추기 — 지금 태양은 %s %.0f°, 고도 %.0f°",
+                Geo.compassName(sun.azimuthDeg), sun.azimuthDeg, sun.elevationDeg
+            )
+        }
+        val resetText = String.format(
+            Locale.KOREA, "보정 지우기 (현재 방위 %+.1f°, 상하 %+.1f°)",
+            overlay.headingOffsetDeg, overlay.pitchOffsetDeg
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("방위 맞추기")
+            .setItems(
+                arrayOf("봉우리로 맞추기 — 아는 봉우리가 보이는 곳을 누릅니다", sunText, resetText)
+            ) { _, which ->
+                when (which) {
+                    0 -> showPeakAlignPicker()
+                    1 -> startSunAlign(sun)
+                    else -> {
+                        overlay.setCalibration(0.0, 0.0)
+                        Prefs.setCalibration(this, 0.0, 0.0)
+                        tracker.resetYawAnchor()
+                        updateStatus(force = true)
+                        Toast.makeText(this, "방향 보정을 지웠습니다", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("닫기", null)
+            .show()
+    }
+
+    /** 기준으로 쓸 봉우리 고르기 — 멀고 뚜렷한 봉우리일수록 정확하다 */
+    private fun showPeakAlignPicker() {
+        val loc = lastLocation
+        if (peaks.isEmpty() || loc == null) {
+            Toast.makeText(this, "먼저 위치와 봉우리 목록이 필요합니다", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val obs = repo.observerEyeM ?: Elevation.observerMsl(loc)
+        val candidates = shownPeaks()
+            .sortedByDescending { p ->
+                p.elevationM?.let { Geo.elevationAngle(p.distanceM, obs, it) } ?: -1.0
+            }
+            .take(20)
+        val items = candidates.map { p ->
+            val ele = p.elevationM
+            String.format(
+                Locale.KOREA, "%s  %s%s · %s %.0f°",
+                p.name,
+                if (ele != null) "${ele.toInt()}m · " else "",
+                Geo.formatDistance(p.distanceM),
+                Geo.compassName(p.bearingDeg), p.bearingDeg
+            )
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("기준으로 쓸 봉우리")
+            .setItems(items) { _, i ->
+                val p = candidates[i]
+                val ele = p.elevationM
+                alignBearingTrue = p.bearingDeg
+                alignElevationDeg = ele?.let {
+                    Math.toDegrees(Geo.elevationAngle(p.distanceM, obs, it))
+                }
+                alignLabel = p.name
+                overlay.startAlign("${p.name} 이(가) 실제로 보이는 지점을 누르세요")
+                Toast.makeText(
+                    this, "${p.name} 정상이 보이는 곳을 화면에서 누르세요", Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun startSunAlign(sun: SolarPosition.Result?) {
+        if (sun == null) {
+            Toast.makeText(this, "위치를 먼저 확인해야 합니다", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!sun.usable) {
+            Toast.makeText(this, "해가 너무 낮거나 져 있어 기준으로 쓸 수 없습니다", Toast.LENGTH_LONG).show()
+            return
+        }
+        alignBearingTrue = sun.azimuthDeg
+        alignElevationDeg = sun.elevationDeg
+        alignLabel = "태양"
+        overlay.startAlign("화면에서 태양이 보이는 지점을 누르세요 (해를 직접 보지 마세요)")
+        Toast.makeText(
+            this,
+            "카메라 화면을 보고 태양 위치를 누르세요. 해를 직접 쳐다보지 마세요.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    /** 누른 지점의 방향과 기준 대상의 실제 방향 차이를 보정값으로 삼는다 */
+    private fun applyAlign(observedBearingMag: Double, observedElevDeg: Double) {
+        // 센서는 자북 기준이므로 기준 대상의 진북 방위에서 편각을 빼고 비교한다
+        val targetMag = alignBearingTrue - effectiveDeclination()
+        val heading = Geo.normalizeDelta(observedBearingMag - targetMag)
+        val pitch = alignElevationDeg?.let { observedElevDeg - it } ?: overlay.pitchOffsetDeg
+
+        overlay.setCalibration(heading, pitch)
+        // 맞춘 방위를 지자기가 다시 끌어당겨 흐트러뜨리지 않도록 기준점을 고정한다(자이로 모드)
+        tracker.freezeYawAnchor()
+        Prefs.setCalibration(this, overlay.headingOffsetDeg, overlay.pitchOffsetDeg)
+        updateStatus(force = true)
+
+        val applied = overlay.headingOffsetDeg
+        val clamped = kotlin.math.abs(applied - heading) > 0.1
+        val msg = if (clamped) {
+            String.format(
+                Locale.KOREA, "%s 기준 보정이 한계(±45°)를 넘어 %+.1f° 까지만 적용했습니다",
+                alignLabel, applied
+            )
+        } else {
+            String.format(Locale.KOREA, "%s 기준으로 방위를 %+.1f° 맞췄습니다", alignLabel, applied)
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        diagnoseAfterAlign(applied)
+    }
+
+    /**
+     * 맞추고 난 보정값을 보면 원인을 알 수 있다.
+     *
+     * 보정값이 편각과 거의 같다면, 이 기기의 회전 벡터 센서가 이미 진북을 주고 있다는 뜻이다
+     * (우리가 편각을 한 번 더 빼서 화면 전체가 그만큼 돌아간 것). 이 경우 편각 보정을 끄면
+     * 여기뿐 아니라 **어디서나** 맞는다. 그 밖의 큰 보정값은 주변 자기 왜곡이므로
+     * 자이로 우선 모드로 유지하는 편이 낫다.
+     */
+    private fun diagnoseAfterAlign(appliedOffset: Double) {
+        val decl = effectiveDeclination()
+        val looksLikeDeclination =
+            Prefs.applyDeclination(this) && kotlin.math.abs(decl) > 2.0 &&
+                    kotlin.math.abs(Geo.normalizeDelta(appliedOffset - decl)) < 2.5
+
+        if (looksLikeDeclination) {
+            AlertDialog.Builder(this)
+                .setTitle("편각 보정이 중복된 것 같습니다")
+                .setMessage(
+                    String.format(
+                        Locale.KOREA,
+                        "맞춘 보정값(%+.1f°)이 이 지역 편각(%+.1f°)과 거의 같습니다.\n\n" +
+                                "이 기기의 방위 센서가 이미 진북을 주고 있어, 앱이 편각을 한 번 더 " +
+                                "빼면서 화면 전체가 그만큼 돌아간 것으로 보입니다.\n\n" +
+                                "편각 보정을 끄면 지금 자리뿐 아니라 어디서나 맞습니다. 끌까요?",
+                        appliedOffset, decl
+                    )
+                )
+                .setPositiveButton("끄고 보정값 지우기") { _, _ ->
+                    Prefs.setApplyDeclination(this, false)
+                    overlay.setCalibration(0.0, overlay.pitchOffsetDeg)
+                    Prefs.setCalibration(this, 0.0, overlay.pitchOffsetDeg)
+                    lastLocation?.let {
+                        overlay.setObserver(Elevation.observerMsl(it), effectiveDeclination())
+                    }
+                    updateStatus(force = true)
+                    Toast.makeText(this, "편각 보정을 껐습니다", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("그대로 두기", null)
+                .show()
+            return
+        }
+
+        // 자기 왜곡이 원인이면 맞춘 값이 장소를 옮기면 또 틀어진다 → 자이로로 유지하는 편이 낫다
+        if (kotlin.math.abs(appliedOffset) >= 5.0 &&
+            tracker.gyroModeAvailable() && !Prefs.gyroMode(this)
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("자이로 우선 모드를 켤까요?")
+                .setMessage(
+                    "보정값이 큽니다. 주변 자기 왜곡이 원인이면 자리를 옮길 때마다 다시 틀어집니다.\n\n" +
+                            "자이로 우선 모드를 켜면 방금 맞춘 방위를 자이로가 그대로 유지합니다."
+                )
+                .setPositiveButton("켜기") { _, _ ->
+                    Prefs.setGyroMode(this, true)
+                    tracker.stop()
+                    tracker.resetYawAnchor()
+                    tracker.start(Prefs.powerSaving(this), true)
+                    tracker.freezeYawAnchor()   // 기준점이 잡히는 즉시 고정된다
+                    Toast.makeText(this, "자이로 우선 모드를 켰습니다", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("아니요", null)
+                .show()
         }
     }
 
@@ -494,12 +747,22 @@ class MainActivity : AppCompatActivity(), LocationListener {
             .show()
     }
 
+    /** 화면에 그리는 것과 같은 기준(최소 높이)으로 걸러진 목록 */
+    private fun shownPeaks(): List<Peak> {
+        val minEle = Prefs.minElevationM(this).toDouble()
+        return peaks.filter { p ->
+            val ele = p.elevationM
+            ele == null || ele >= minEle
+        }
+    }
+
     private fun showPeakList() {
-        if (peaks.isEmpty()) {
+        val list = shownPeaks()
+        if (list.isEmpty()) {
             Toast.makeText(this, "표시할 봉우리가 없습니다", Toast.LENGTH_SHORT).show()
             return
         }
-        val items = peaks.map {
+        val items = list.map {
             val ele = it.elevationM
             String.format(
                 Locale.KOREA, "%s  %s%s · %s",
@@ -509,8 +772,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
             )
         }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("주변 봉우리 ${peaks.size}곳")
-            .setItems(items) { _, which -> showPeakDialog(peaks[which]) }
+            .setTitle("주변 봉우리 ${list.size}곳")
+            .setItems(items) { _, which -> showPeakDialog(list[which]) }
             .setNegativeButton("닫기", null)
             .show()
     }
@@ -524,6 +787,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val fovLabel = view.findViewById<TextView>(R.id.tv_fov)
         val powerBox = view.findViewById<CheckBox>(R.id.cb_power)
         powerBox.isChecked = Prefs.powerSaving(this)
+        val declBox = view.findViewById<CheckBox>(R.id.cb_decl)
+        declBox.isChecked = Prefs.applyDeclination(this)
         val gyroBox = view.findViewById<CheckBox>(R.id.cb_gyro)
         gyroBox.isChecked = Prefs.gyroMode(this)
         if (!tracker.gyroModeAvailable()) {
@@ -553,8 +818,10 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 if (rb.tag?.toString()?.toIntOrNull() == meters) rb.isChecked = true
             }
         }
+        val minEleGroup = view.findViewById<RadioGroup>(R.id.rg_min_ele)
         checkByValue(radiusGroup, Prefs.radiusM(this))
         checkByValue(distGroup, Prefs.maxDistanceM(this))
+        checkByValue(minEleGroup, Prefs.minElevationM(this))
         mapGroup.check(if (Prefs.mapProvider(this) == "naver") R.id.rb_map_naver else R.id.rb_map_kakao)
 
         val adj = Prefs.fovAdjustDeg(this)
@@ -587,6 +854,9 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 }
                 Prefs.setRadiusM(this, valueOf(radiusGroup, 20000))
                 Prefs.setMaxDistanceM(this, valueOf(distGroup, 20000))
+                val minEle = valueOf(minEleGroup, 150)
+                Prefs.setMinElevationM(this, minEle)
+                overlay.setMinElevation(minEle)
                 Prefs.setMapProvider(
                     this,
                     if (mapGroup.checkedRadioButtonId == R.id.rb_map_naver) "naver" else "kakao"
@@ -600,6 +870,14 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 if (!occlusionBox.isChecked) {
                     peaks.forEach { it.visible = null }      // 판정 결과 표시를 지운다
                     overlay.onDistancesChanged()
+                }
+
+                if (declBox.isChecked != Prefs.applyDeclination(this)) {
+                    Prefs.setApplyDeclination(this, declBox.isChecked)
+                    lastLocation?.let {
+                        overlay.setObserver(Elevation.observerMsl(it), effectiveDeclination())
+                    }
+                    updateStatus(force = true)
                 }
 
                 // 절전 / 자이로 모드가 바뀌면 센서·카메라·GPS 설정을 다시 적용

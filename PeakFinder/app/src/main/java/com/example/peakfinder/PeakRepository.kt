@@ -183,12 +183,17 @@ class PeakRepository(
             }
         }
 
+        val minEle = Prefs.minElevationM(context).toDouble()
         val result = ArrayList<Peak>()
         for (p in ordered) {
             p.distanceM = Geo.distanceMeters(lat, lon, p.lat, p.lon)
             p.bearingDeg = Geo.bearingDegrees(lat, lon, p.lat, p.lon)
             if (p.distanceM > maxDist) continue
             if (p.distanceM < 30) continue                       // 현 위치와 같은 지점
+            // 낮은 언덕은 뺀다. 높이를 아직 모르는 것(장소 검색 결과)은 남겨 두고
+            // 고도가 채워진 뒤 화면에서 다시 거른다.
+            val ele = p.elevationM
+            if (ele != null && ele < minEle) continue
             val dup = result.any {
                 it.name == p.name && Geo.isSamePlace(it.lat, it.lon, p.lat, p.lon, 1500.0)
             } || result.any { Geo.isSamePlace(it.lat, it.lon, p.lat, p.lon, 120.0) }

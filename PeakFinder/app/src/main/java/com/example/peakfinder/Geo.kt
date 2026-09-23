@@ -33,6 +33,14 @@ object Geo {
     }
 
 
+    /** 각도 차이를 -180..180 으로 정규화 */
+    fun normalizeDelta(deg: Double): Double {
+        var d = deg % 360.0
+        if (d > 180) d -= 360.0
+        if (d < -180) d += 360.0
+        return d
+    }
+
     /** 두 좌표가 사실상 같은 지점인지 (중복 제거용) */
     fun isSamePlace(lat1: Double, lon1: Double, lat2: Double, lon2: Double, tolM: Double = 400.0) =
         distanceMeters(lat1, lon1, lat2, lon2) < tolM

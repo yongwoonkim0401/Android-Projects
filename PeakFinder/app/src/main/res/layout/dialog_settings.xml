@@ -95,6 +95,48 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:text="표시할 최소 높이"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rg_min_ele"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rb_e0"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="0"
+                android:text="제한없음" />
+
+            <RadioButton
+                android:id="@+id/rb_e150"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="150"
+                android:text="150m" />
+
+            <RadioButton
+                android:id="@+id/rb_e300"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="300"
+                android:text="300m" />
+
+            <RadioButton
+                android:id="@+id/rb_e500"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="500"
+                android:text="500m" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
             android:text="라벨을 눌렀을 때 열 지도"
             android:textStyle="bold" />
 
@@ -172,6 +214,20 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="16dp"
             android:text="가려진 봉우리는 아예 숨기기" />
+
+        <CheckBox
+            android:id="@+id/cb_decl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="편각(자북→진북) 보정 적용"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="방위 센서는 보통 자북 기준이라 편각(한국 약 -8도)을 빼야 합니다. 다만 일부 기기는 이미 진북을 주는데, 그런 기기에서는 이 항목을 켜 두면 화면 전체가 8도쯤 통째로 돌아갑니다. 방위 맞추기 결과가 편각과 비슷하게 나오면 끄세요."
+            android:textSize="12sp" />
 
         <CheckBox
             android:id="@+id/cb_gyro"

@@ -51,6 +51,51 @@ class PeakOverlayView @JvmOverloads constructor(
     var pitchOffsetDeg = 0.0
         private set
 
+    /**
+     * 기준점 맞추기 모드.
+     *
+     * 방위를 눈대중이 아니라 정확히 맞추기 위한 것. 방위를 이미 아는 대상
+     * (내가 아는 봉우리, 또는 계산된 태양 위치)이 **실제로 보이는 지점**을 누르면,
+     * 그 화면 좌표를 방향 벡터로 되돌려 보정값을 계산한다.
+     */
+    var onAlignTap: ((bearingMagDeg: Double, elevationDeg: Double) -> Unit)? = null
+
+    private var alignPrompt: String? = null
+
+    fun startAlign(prompt: String) {
+        alignPrompt = prompt
+        requestRedraw()
+    }
+
+    fun cancelAlign() {
+        alignPrompt = null
+        requestRedraw()
+    }
+
+    val aligning: Boolean
+        get() = alignPrompt != null
+
+    /**
+     * 화면 좌표 → 방향(자북 기준 방위각, 앙각).
+     * 투영식을 그대로 뒤집는다. 보정값이 적용되기 전의 "센서가 보는" 방향이다.
+     */
+    private fun directionAt(x: Float, y: Float): DoubleArray? {
+        val t = tracker ?: return null
+        if (!t.hasData || width == 0 || height == 0) return null
+        val a = (x - width / 2.0) / lastFx          // 화면 오른쪽 성분
+        val c = -(y - height / 2.0) / lastFx        // 화면 위쪽 성분
+        val m = t.matrix
+        // world = M · (오른쪽, 정면, 위)
+        val east = m[0] * a + m[1] * 1.0 + m[2] * c
+        val north = m[3] * a + m[4] * 1.0 + m[5] * c
+        val up = m[6] * a + m[7] * 1.0 + m[8] * c
+        val len = kotlin.math.sqrt(east * east + north * north + up * up)
+        if (len < 1e-9) return null
+        val bearing = (Math.toDegrees(kotlin.math.atan2(east, north)) + 360.0) % 360.0
+        val elev = Math.toDegrees(kotlin.math.asin(up / len))
+        return doubleArrayOf(bearing, elev)
+    }
+
     fun setCalibration(headingDeg: Double, pitchDeg: Double) {
         headingOffsetDeg = headingDeg.coerceIn(-MAX_HEADING_OFFSET, MAX_HEADING_OFFSET)
         pitchOffsetDeg = pitchDeg.coerceIn(-MAX_PITCH_OFFSET, MAX_PITCH_OFFSET)
@@ -78,6 +123,12 @@ class PeakOverlayView @JvmOverloads constructor(
 
     /** 가려진 봉우리를 아예 그리지 않을지 (false 면 흐리게 표시) */
     private var hideOccluded = false
+
+    /** 이보다 낮은 봉우리는 그리지 않는다 (기본 150m) */
+    private var minElevationM = 150.0
+
+    /** 카메라 줌 배율 (1 = 기본) */
+    private var zoomRatio = 1f
 
     private var running = false
     private var dataDirty = true
@@ -141,6 +192,24 @@ class PeakOverlayView @JvmOverloads constructor(
         requestRedraw()
     }
 
+    /** 이보다 낮은 봉우리는 그리지 않는다 */
+    fun setMinElevation(meters: Int) {
+        minElevationM = meters.toDouble()
+        rebuildCache()
+        requestRedraw()
+    }
+
+    /**
+     * 카메라 줌 배율.
+     *
+     * 줌은 화각을 그 비율만큼 좁히는 것과 같으므로 초점거리(px)에 그대로 곱하면
+     * 라벨이 확대된 영상과 계속 맞는다.
+     */
+    fun setZoomRatio(ratio: Float) {
+        zoomRatio = ratio.coerceAtLeast(1f)
+        requestRedraw()
+    }
+
     fun setMessage(msg: String?) {
         message = msg
         requestRedraw()
@@ -197,6 +266,9 @@ class PeakOverlayView @JvmOverloads constructor(
     /** 앞 능선에 가려진 봉우리 (흐리게 그리거나 건너뛴다) */
     private var labelOccluded = BooleanArray(0)
 
+    /** 최소 높이에 못 미쳐 감추는 봉우리 */
+    private var labelTooLow = BooleanArray(0)
+
     /** 봉우리 앙각(rad) — 화면에서 얼마나 크게 보이는지 */
     private var labelAngle = FloatArray(0)
 
@@ -227,6 +299,7 @@ class PeakOverlayView @JvmOverloads constructor(
             labelDist = arrayOfNulls(n)
             labelW = FloatArray(n)
             labelOccluded = BooleanArray(n)
+            labelTooLow = BooleanArray(n)
             labelAngle = FloatArray(n)
         }
         for (i in 0 until n) {
@@ -251,6 +324,7 @@ class PeakOverlayView @JvmOverloads constructor(
             labelName[i] = p.name
             labelDist[i] = dist
             labelOccluded[i] = p.visible == false
+            labelTooLow[i] = ele != null && ele < minElevationM
             labelW[i] = maxOf(namePaint.measureText(p.name), distPaint.measureText(dist))
         }
         for (i in 0 until 8) {
@@ -309,6 +383,13 @@ class PeakOverlayView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
     }
     private val msgBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) }
+    private val zoomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(230, 255, 255, 255)
+        textSize = 15 * dp
+        textAlign = Paint.Align.RIGHT
+        isFakeBoldText = true
+        setShadowLayer(3f, 0f, 1f, Color.argb(180, 0, 0, 0))
+    }
 
     private val vec = DoubleArray(3)
     private val vec2 = DoubleArray(3)
@@ -350,13 +431,19 @@ class PeakOverlayView @JvmOverloads constructor(
         val scale = maxOf(w / imgW, h / imgH)
         val dispW = imgW * scale
         val fov = Math.toRadians((hfovDeg + fovAdjustDeg).coerceIn(20.0, 140.0))
-        val fx = (dispW / 2.0) / tan(fov / 2.0)
+        // 줌은 화각을 좁히는 것과 같다 → 초점거리에 배율을 곱한다
+        val fx = (dispW / 2.0) / tan(fov / 2.0) * zoomRatio
         lastFx = fx
         val cx = w / 2.0
         val cy = h / 2.0
 
         drawHorizon(canvas, t, fx, cx, cy, w)
         drawCompass(canvas, t, fx, cx, w)
+        if (zoomRatio > 1.05f) {
+            canvas.drawText(
+                String.format(Locale.KOREA, "%.1f×", zoomRatio), w - 10 * dp, 22 * dp, zoomPaint
+            )
+        }
 
         if (!hasFix) {
             drawMessage(canvas, message ?: "GPS 위치 확인 중…")
@@ -379,6 +466,7 @@ class PeakOverlayView @JvmOverloads constructor(
         for (oi in peaks.indices) {               // 크게 보이는 봉우리부터
             if (slotCount >= maxLabels) break
             val i = if (oi < drawOrder.size) drawOrder[oi] else oi
+            if (labelTooLow[i]) continue         // 최소 높이 미만
             val dim = labelOccluded[i]
             if (dim && hideOccluded) continue    // 앞 능선에 가린 봉우리
 
@@ -448,7 +536,10 @@ class PeakOverlayView @JvmOverloads constructor(
             )
         }
 
-        if (dragging) {
+        val prompt = alignPrompt
+        if (prompt != null) {
+            drawMessage(canvas, prompt)
+        } else if (dragging) {
             // 끌어서 맞추는 중에는 지금 보정값을 보여 준다 (실수로 끌었을 때도 바로 알 수 있게)
             drawMessage(
                 canvas,
@@ -519,10 +610,26 @@ class PeakOverlayView @JvmOverloads constructor(
 
     // ── 터치 ──
 
+    /** 두 손가락으로 확대/축소할 때 호출 (요청 배율) */
+    var onZoomRequest: ((Float) -> Unit)? = null
+
+    private val scaleDetector = android.view.ScaleGestureDetector(
+        context,
+        object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                onZoomRequest?.invoke(zoomRatio * detector.scaleFactor)
+                return true
+            }
+        }
+    )
+
     private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
     private var dragging = false
+
+    /** 이번 터치에 손가락이 둘 이상 닿았는지 (확대 제스처를 탭/끌기로 오인하지 않기 위함) */
+    private var multiTouch = false
     private var dragStartHeading = 0.0
     private var dragStartPitch = 0.0
 
@@ -530,15 +637,26 @@ class PeakOverlayView @JvmOverloads constructor(
     private var lastFx = 1000.0
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.action) {
+        scaleDetector.onTouchEvent(event)
+        if (event.pointerCount > 1) multiTouch = true
+
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
                 dragging = false
+                multiTouch = false
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                multiTouch = true
+                dragging = false          // 확대 중에는 방향 보정으로 넘어가지 않는다
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (multiTouch || scaleDetector.isInProgress) return true
                 val dx = event.x - downX
                 val dy = event.y - downY
                 if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
@@ -558,10 +676,23 @@ class PeakOverlayView @JvmOverloads constructor(
                 return true
             }
         }
-        if (event.action == MotionEvent.ACTION_UP) {
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            if (multiTouch) {             // 확대 제스처였으면 탭·보정으로 처리하지 않는다
+                multiTouch = false
+                dragging = false
+                return true
+            }
             if (dragging) {
                 dragging = false
                 onCalibrationChanged?.invoke(headingOffsetDeg, pitchOffsetDeg)
+                return true
+            }
+            // 기준점 맞추기 모드: 누른 지점의 방향을 알려주고 모드를 끝낸다
+            if (alignPrompt != null) {
+                val dir = directionAt(event.x, event.y)
+                alignPrompt = null
+                requestRedraw()
+                if (dir != null) onAlignTap?.invoke(dir[0], dir[1])
                 return true
             }
             val x = event.x

@@ -7,6 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.Surface
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -143,7 +144,27 @@ class OrientationTracker(
     /** 자이로 모드의 기준 방위를 지금의 지자기 방위로 다시 맞춘다 */
     fun resetYawAnchor() {
         yawAnchorDeg = Double.NaN
+        yawAnchorFrozen = false
+        freezeWhenReady = false
     }
+
+    /**
+     * 기준 방위를 더 이상 지자기로 보정하지 않는다.
+     *
+     * 사용자가 아는 대상(봉우리·태양)으로 방위를 정확히 맞춘 뒤에는,
+     * 지자기 쪽으로 다시 끌어당기면 애써 맞춘 값이 도로 흐트러진다.
+     *
+     * 아직 기준점이 잡히기 전이라면(자이로 모드를 막 켠 직후) 바로 얼리지 않는다.
+     * 그랬다간 기준 없는 자이로 좌표계에 그대로 묶여 방위가 엉뚱해진다.
+     */
+    fun freezeYawAnchor() {
+        if (yawAnchorDeg.isNaN()) freezeWhenReady = true else yawAnchorFrozen = true
+    }
+
+    var yawAnchorFrozen = false
+        private set
+
+    private var freezeWhenReady = false
 
     // ── 쿼터니언 저역 필터 (라벨 떨림 방지) ──
     private val q = FloatArray(4)        // [w, x, y, z]
@@ -192,7 +213,14 @@ class OrientationTracker(
             var dot = 0f
             for (i in 0..3) dot += q[i] * qNew[i]
             val s = if (dot < 0) -1f else 1f
-            val a = SMOOTH
+
+            // 적응형 필터.
+            //
+            // 고정된 저역 필터는 가만히 있을 때의 떨림은 잡아 주지만, 기기를 돌릴 때
+            // 라벨이 뒤처진다(초당 60도로 돌리면 10도 가까이 밀린다 — "방위가 틀리다"로 보인다).
+            // 그래서 한 샘플 사이의 회전량이 클수록 필터를 약하게 해 즉시 따라가게 한다.
+            val stepDeg = Math.toDegrees(2.0 * acos(abs(dot).coerceAtMost(1f).toDouble()))
+            val a = (SMOOTH_MIN + stepDeg * SMOOTH_GAIN).coerceIn(SMOOTH_MIN, SMOOTH_MAX).toFloat()
             var norm = 0f
             for (i in 0..3) {
                 q[i] = q[i] * (1 - a) + s * qNew[i] * a
@@ -239,7 +267,7 @@ class OrientationTracker(
      * 자이로가 서서히 흐르는 것만 잡아 준다. 자기 정확도가 낮으면 아예 손대지 않는다.
      */
     private fun updateYawAnchor(event: SensorEvent) {
-        if (!hasData) return
+        if (!hasData || yawAnchorFrozen) return
         if (needsCalibration() || magneticInterference()) return
 
         SensorManager.getRotationMatrixFromVector(refRaw, toRotVec(event.values))
@@ -254,6 +282,12 @@ class OrientationTracker(
             error                                   // 처음엔 바로 맞춘다
         } else {
             yawAnchorDeg + ANCHOR_GAIN * error      // 이후에는 아주 천천히
+        }
+
+        // 기준점이 잡히기 전에 "고정" 요청이 들어와 있었으면 지금 얼린다
+        if (freezeWhenReady) {
+            yawAnchorFrozen = true
+            freezeWhenReady = false
         }
     }
 
@@ -307,8 +341,14 @@ class OrientationTracker(
     }
 
     private companion object {
-        /** 0에 가까울수록 부드럽고 느리게, 1에 가까울수록 즉각 반응 */
-        const val SMOOTH = 0.18f
+        /** 정지 상태의 떨림을 잡는 최소 계수 (작을수록 부드럽다) */
+        const val SMOOTH_MIN = 0.15
+
+        /** 빠르게 돌릴 때의 최대 계수 (1에 가까울수록 지연 없이 즉시 따라간다) */
+        const val SMOOTH_MAX = 0.85
+
+        /** 한 샘플 회전량 1도당 계수 증가분 */
+        const val SMOOTH_GAIN = 0.3
 
         /** 자이로 기준점을 지자기 방위 쪽으로 끌어당기는 세기 (작을수록 간섭에 둔감) */
         const val ANCHOR_GAIN = 0.01

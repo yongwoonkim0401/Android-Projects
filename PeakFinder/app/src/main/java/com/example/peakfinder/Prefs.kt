@@ -18,6 +18,8 @@ object Prefs {
     private const val K_HEADING_OFF = "heading_offset"
     private const val K_PITCH_OFF = "pitch_offset"
     private const val K_GYRO_MODE = "gyro_mode"
+    private const val K_MIN_ELEV = "min_elevation_m"
+    private const val K_APPLY_DECL = "apply_declination"
 
     private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -79,7 +81,25 @@ object Prefs {
             .putFloat(K_PITCH_OFF, pitchDeg.toFloat())
             .apply()
 
+    /**
+     * 편각(자북↔진북) 보정을 적용할지.
+     *
+     * 안드로이드 문서상 회전 벡터 센서의 방위는 **자북** 기준이라 편각을 빼야 하지만,
+     * 일부 기기는 HAL 에서 이미 편각을 반영해 **진북**을 준다. 그런 기기에서는
+     * 편각을 또 빼는 셈이라 화면 전체가 편각만큼(한국 약 8도) 통째로 돌아간다.
+     */
+    fun applyDeclination(c: Context) = sp(c).getBoolean(K_APPLY_DECL, true)
+    fun setApplyDeclination(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean(K_APPLY_DECL, v).apply()
+
     /** 자이로 우선 모드 — 순간 방위는 자이로로, 지자기는 기준점만 천천히 보정 */
     fun gyroMode(c: Context) = sp(c).getBoolean(K_GYRO_MODE, false)
     fun setGyroMode(c: Context, v: Boolean) = sp(c).edit().putBoolean(K_GYRO_MODE, v).apply()
+
+    /**
+     * 표시할 최소 해발고도(m). 이보다 낮은 봉우리는 그리지 않는다.
+     * 표에는 동네 뒷동산까지 들어 있어 걸러내지 않으면 화면이 낮은 언덕 이름으로 찬다.
+     */
+    fun minElevationM(c: Context) = sp(c).getInt(K_MIN_ELEV, 150)
+    fun setMinElevationM(c: Context, v: Int) = sp(c).edit().putInt(K_MIN_ELEV, v).apply()
 }
