@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleService() {
-        if (CctvService.isRunning) {
+        if (CctvService.isRunning && CctvService.cameraOn) {
             CctvService.stop(this)
             toast("중지 요청을 보냈습니다")
         } else {
@@ -134,7 +134,12 @@ class MainActivity : AppCompatActivity() {
                 toast("카메라 권한이 필요합니다")
                 return
             }
-            prefs.port = etPort.text.toString().toIntOrNull() ?: prefs.port
+            // 폰에서 직접 켜는 것이므로 원격으로 꺼 두었던 상태는 풀어 준다.
+            prefs.cameraEnabled = true
+            if (!CctvService.isRunning) {
+                prefs.port = etPort.text.toString().toIntOrNull() ?: prefs.port
+            }
+            // 이미 대기 상태로 떠 있으면 서비스가 카메라만 다시 켠다.
             CctvService.start(this)
             toast("시작하는 중…")
         }
@@ -143,10 +148,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun refresh() {
         val running = CctvService.isRunning
-        btnToggle.text = if (running) "CCTV 중지" else "CCTV 시작"
+        val standby = running && !CctvService.cameraOn
+        btnToggle.text = when {
+            standby -> "CCTV 켜기"
+            running -> "CCTV 중지"
+            else -> "CCTV 시작"
+        }
         tvUrl.text = if (running) panelUrl() else "중지 상태 (IP: ${NetUtil.primaryIp()})"
 
-        if (running) {
+        if (standby) {
+            // 서버는 살아 있어 웹 패널에서 다시 켤 수 있다. 완전히 끄려면 알림의 [중지].
+            tvStatus.text = "대기 중 · 카메라 꺼짐 (웹 패널에서 켤 수 있음 · 완전 종료는 알림의 [중지])"
+            ivPreview.setImageDrawable(null)
+            lastSeq = -1L
+        } else if (running) {
             val age = StreamHub.lastFrameAgeMs()
             val h264 = when {
                 !prefs.h264Enabled -> "H.264 꺼짐"

@@ -45,6 +45,17 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
         var publicUrl: String = ""
             private set
 
+        /** 서비스는 떠 있지만 카메라가 꺼진 대기 상태면 false */
+        @Volatile
+        var cameraOn = false
+            private set
+
+        /** 카메라가 꺼져 있으면 쓸 수 없는 동작 */
+        private val CAMERA_ACTIONS = setOf("torch", "zoom", "snapshot", "record", "restart", "prepare")
+
+        /** 배터리 정보 캐시 시간. 상태 조회마다 sticky 브로드캐스트를 읽으면 그것도 비용이다. */
+        private const val BATTERY_TTL_MS = 10_000L
+
         fun start(ctx: Context) {
             val i = Intent(ctx, CctvService::class.java).setAction(ACTION_START)
             ContextCompat.startForegroundService(ctx, i)
@@ -64,6 +75,7 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
     private lateinit var store: Storage
     private lateinit var server: HttpServer
     private lateinit var camera: CameraController
+    private lateinit var talk: TalkPlayer
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -76,11 +88,55 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
 
     // 알림 갱신도 공짜가 아니다(주소 조회 + 시스템 UI 작업). 주기를 늘리고
     // 내용이 실제로 달라졌을 때만 다시 그린다.
+    /** 마지막으로 시청자가 있었던 시각(촬영 속도 절전 판단용) */
+    private var busySince = 0L
+
+    /** 마지막으로 H.264 시청자가 있었던 시각(인코더 절전 판단용) */
+    private var h264Since = 0L
+
     private val ticker = object : Runnable {
         override fun run() {
             if (!isRunning) return
+            checkIdle()
             updateNotification()
-            ui.postDelayed(this, 20_000)
+            // 아무도 안 보고 절전까지 들어갔으면 알림 내용이 바뀔 일이 거의 없다.
+            // 절전에 들어가기 전까지는 20초마다 확인해야 제때 내려갈 수 있다.
+            val winding = camera.fullRate || camera.encoderWanted
+            val busy = server.viewers > 0 || camera.isRecording
+            ui.postDelayed(this, if (busy || winding) 20_000 else 60_000)
+        }
+    }
+
+    /**
+     * 시청자도 녹화도 없는 상태가 이어지면 H.264 경로를 놓는다.
+     * 카메라는 감지에 필요한 낮은 속도로만 돌고, 인코더 블록은 아예 멈춘다.
+     */
+    private fun checkIdle() {
+        if (!prefs.idleSleep || !camera.enabled) return
+        val now = System.currentTimeMillis()
+        val idleMs = prefs.idleAfterSec * 1000L
+        val recording = camera.isRecording
+
+        // 인코더: H.264 시청자와 녹화만 필요로 한다.
+        if (VideoHub.viewers.get() > 0 || recording) {
+            h264Since = now
+        } else {
+            if (h264Since == 0L) h264Since = now
+            if (camera.encoderWanted && now - h264Since > idleMs) {
+                Log.d(TAG, "H.264 시청자가 없어 인코더를 놓습니다")
+                camera.sleepEncoder()
+            }
+        }
+
+        // 촬영 속도: MJPEG 시청자도 제 속도가 필요하므로 전체 시청자 수로 본다.
+        if (server.viewers > 0 || recording) {
+            busySince = now
+        } else {
+            if (busySince == 0L) busySince = now
+            if (camera.fullRate && now - busySince > idleMs) {
+                Log.d(TAG, "시청자가 없어 촬영 속도를 낮춥니다")
+                camera.dropFullRate()
+            }
         }
     }
 
@@ -90,6 +146,7 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
         store = Storage(this)
         server = HttpServer(this, this)
         camera = CameraController(this, this, prefs, store)
+        talk = TalkPlayer(this)
         camera.onMotion = { at, file ->
             lastMotionFile = file?.name
             Log.d(TAG, "motion at $at file=${file?.name}")
@@ -124,10 +181,15 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
             if (!server.start(prefs.port)) {
                 Log.e(TAG, server.lastError ?: "서버 시작 실패")
             }
-            camera.start()
+            // 원격으로 꺼 둔 상태였다면(재부팅·시스템 재시작 포함) 대기 상태로 올라온다.
+            if (prefs.cameraEnabled) camera.start()
+            cameraOn = camera.enabled
             isRunning = true
             prefs.wasRunning = true
             ui.post(ticker)
+        } else if (intent?.action == ACTION_START) {
+            // 대기 중에 앱에서 [CCTV 켜기]를 누른 경우
+            switchCamera(true)
         }
         publicUrl = urlNow()
         return START_STICKY
@@ -152,13 +214,40 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
     private fun shutdownInternal() {
         if (!isRunning) return
         isRunning = false
+        cameraOn = false
         ui.removeCallbacks(ticker)
+        talk.stop()
         camera.release()
         server.stop()
         releaseLocks()
         StreamHub.reset()
         publicUrl = ""
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+
+    /**
+     * 카메라만 켜고 끈다. 서비스·HTTP 서버·WakeLock·WifiLock 은 그대로 둔다.
+     * 잠금까지 풀면 Doze 에서 서버가 응답하지 못해 원격으로 다시 켤 수 없게 된다.
+     * 카메라 파이프라인(센서·ISP·인코더)이 멈추므로 전력은 크게 준다.
+     *
+     * @return 실패 사유(성공 시 null)
+     */
+    @Synchronized
+    private fun switchCamera(on: Boolean): String? {
+        if (!isRunning) return "서비스가 실행 중이 아닙니다"
+        if (on == camera.enabled) return null
+        if (on) {
+            if (!hasCameraPermission()) return "카메라 권한이 없습니다"
+            camera.clearError()
+            camera.start()
+        } else {
+            camera.stop()
+            server.closeStreams()      // 시청자들이 30초 동안 빈 스트림을 붙잡고 있지 않게
+        }
+        prefs.cameraEnabled = on
+        cameraOn = on
+        ui.post { updateNotification() }
+        return null
     }
 
     // ------------------------------------------------------------- 권한 · 잠금
@@ -259,7 +348,7 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
         val detail = notificationText()
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_cctv)
-            .setContentTitle("CCTV 실행 중")
+            .setContentTitle(if (isRunning && !camera.enabled) "CCTV 대기 중 (카메라 꺼짐)" else "CCTV 실행 중")
             .setContentText(detail)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setOngoing(true)
@@ -279,6 +368,7 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
 
     private fun notificationText(): String {
         if (!isRunning) return "준비 중…"
+        if (!camera.enabled) return "${urlNow()}  ·  원격으로 다시 켤 수 있음"
         val viewers = server.viewers
         val rate = if (viewers > 0 && VideoHub.kbps > 0) "${VideoHub.kbps} kbps" else "대기 중"
         return "${urlNow()}  ·  시청자 ${viewers}명  ·  $rate"
@@ -304,6 +394,44 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
     override fun storage(): Storage = store
 
     override fun requestFrame() = camera.requestSnapshot()
+
+    /**
+     * 시청자가 붙었다. 절전 중이었으면 깨운다.
+     * @param encoder H.264 가 필요하면 true, MJPEG·스냅샷이면 false(촬영 속도만 올린다)
+     */
+    override fun requestVideo(encoder: Boolean) {
+        val now = System.currentTimeMillis()
+        busySince = now
+        if (encoder) {
+            h264Since = now
+            camera.requestEncoder()
+        } else {
+            camera.requestFullRate()
+        }
+    }
+
+    override fun cameraOn(): Boolean = camera.enabled
+
+    /**
+     * 원격 마이크 → 폰 스피커. 카메라와 무관하므로 대기 상태(카메라 꺼짐)에서도 쓸 수 있다.
+     * AudioTrack.write 가 막히는 동안 이 HTTP 스레드가 기다리며 보내는 속도가 맞춰진다.
+     */
+    override fun talk(audio: ByteArray, sampleRate: Int, end: Boolean): JSONObject {
+        val res = JSONObject()
+        if (!prefs.talkEnabled) {
+            talk.stop()
+            return res.put("ok", false).put("error", "폰에서 말하기가 꺼져 있습니다")
+        }
+        if (end) {
+            talk.stop()
+            return res.put("ok", true).put("talking", false)
+        }
+        // 첫 조각에서 저장된 음량을 실제로 적용한다(서비스 시작만으로 폰 볼륨을 건드리지 않도록).
+        if (!talk.active) talk.setVolume(prefs.talkVolume)
+        val err = talk.play(audio, sampleRate)
+        return res.put("ok", err == null).put("talking", talk.active)
+            .also { if (err != null) it.put("error", err) }
+    }
 
     override fun status(): JSONObject {
         val battery = batteryInfo()
@@ -349,11 +477,15 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
                 .put("cameraFps", prefs.fps)
                 .put("fpsRange", camera.appliedFpsRange ?: JSONObject.NULL)
                 .put("highPerfWifi", prefs.highPerfWifi)
+                .put("idleSleep", prefs.idleSleep)
+                .put("idleAfterSec", prefs.idleAfterSec)
+                .put("idle", prefs.idleSleep && !camera.encoderWanted && camera.enabled)
                 .put("encoding", VideoHub.viewers.get() > 0 || camera.isRecording))
 
         return JSONObject()
             .put("ok", true)
             .put("running", isRunning)
+            .put("cameraOn", camera.enabled)
             .put("bound", camera.bound)
             .put("url", urlNow())
             .put("ips", NetUtil.localIpv4().joinToString(","))
@@ -376,6 +508,12 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
             .put("motion", motion)
             .put("recording", recording)
             .put("torch", JSONObject().put("available", camera.torchAvailable).put("on", camera.torchOn))
+            .put("talk", JSONObject()
+                .put("enabled", prefs.talkEnabled)
+                .put("active", talk.active)
+                .put("volume", prefs.talkVolume)
+                .put("systemVolume", talk.systemVolume)
+                .put("kb", talk.totalBytes / 1024))
             .put("battery", battery)
             .put("storage", JSONObject()
                 .put("freeMb", store.freeBytes() / (1024 * 1024))
@@ -447,6 +585,28 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
         if (has("motionSensitivity")) { prefs.motionSensitivity = body.getInt("motionSensitivity"); applied.add("motionSensitivity") }
         if (has("motionCooldown")) { prefs.motionCooldown = body.getInt("motionCooldown"); applied.add("motionCooldown") }
         if (has("motionSaveShot")) { prefs.motionSaveShot = body.getBoolean("motionSaveShot"); applied.add("motionSaveShot") }
+        if (has("idleSleep")) {
+            val v = body.getBoolean("idleSleep")
+            if (v != prefs.idleSleep) {
+                prefs.idleSleep = v
+                // 끄면 바로 인코더를 물리고, 켜면 다음 점검에서 절전으로 들어간다.
+                if (!v) camera.requestEncoder() else busySince = System.currentTimeMillis()
+                applied.add("idleSleep")
+            }
+        }
+        if (has("idleAfterSec")) {
+            prefs.idleAfterSec = body.getInt("idleAfterSec"); applied.add("idleAfterSec")
+        }
+        if (has("talkVolume")) {
+            prefs.talkVolume = body.getInt("talkVolume")
+            talk.setVolume(prefs.talkVolume)      // 폰의 미디어 볼륨을 바로 움직인다
+            applied.add("talkVolume")
+        }
+        if (has("talkEnabled")) {
+            prefs.talkEnabled = body.getBoolean("talkEnabled")
+            if (!prefs.talkEnabled) talk.stop()
+            applied.add("talkEnabled")
+        }
         if (has("autoStart")) { prefs.autoStart = body.getBoolean("autoStart"); applied.add("autoStart") }
         if (has("maxEvents")) { prefs.maxEvents = body.getInt("maxEvents"); applied.add("maxEvents") }
         if (has("bitrateKbps")) {
@@ -490,6 +650,11 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
             params[key]?.let { it == "true" || it == "1" || it == "on" } ?: def
 
         val res = JSONObject().put("action", name)
+        if (!camera.enabled && name in CAMERA_ACTIONS) {
+            return res.put("ok", false)
+                .put("error", "카메라가 꺼져 있습니다. 먼저 CCTV 를 켜세요")
+                .put("status", status())
+        }
         when (name) {
             "torch" -> {
                 val err = camera.setTorch(bool("on"))
@@ -530,13 +695,24 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
                 camera.rebind()
                 res.put("ok", true)
             }
+            // 패널이 H.264 를 열기 전에 절전 중인 인코더를 깨우는 용도.
+            "prepare" -> {
+                requestVideo(true)
+                res.put("ok", true).put("preparing", !VideoHub.ready)
+            }
             "clearError" -> {
                 camera.clearError()
                 res.put("ok", true)
             }
+            "start" -> {
+                val err = switchCamera(true)
+                res.put("ok", err == null); if (err != null) res.put("error", err)
+            }
+            // 원격에서는 서비스를 끝내지 않는다. 끝내면 HTTP 서버도 함께 내려가
+            // 다시 켤 방법이 없어진다. 완전 종료는 폰의 앱 버튼·알림에서만 한다.
             "stop" -> {
-                res.put("ok", true).put("message", "서비스를 종료합니다")
-                ui.postDelayed({ shutdown() }, 400)
+                val err = switchCamera(false)
+                res.put("ok", err == null); if (err != null) res.put("error", err)
             }
             else -> res.put("ok", false).put("error", "알 수 없는 동작: $name")
         }
@@ -544,7 +720,20 @@ class CctvService : LifecycleService(), HttpServer.Bridge {
         return res
     }
 
+    private var batteryCache: JSONObject? = null
+    private var batteryAt = 0L
+
+    @Synchronized
     private fun batteryInfo(): JSONObject {
+        val cached = batteryCache
+        if (cached != null && System.currentTimeMillis() - batteryAt < BATTERY_TTL_MS) return cached
+        val fresh = readBattery()
+        batteryCache = fresh
+        batteryAt = System.currentTimeMillis()
+        return fresh
+    }
+
+    private fun readBattery(): JSONObject {
         return try {
             val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1

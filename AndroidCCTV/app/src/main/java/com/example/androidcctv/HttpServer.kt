@@ -40,6 +40,7 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
         /** 이 시간 동안 한 바이트도 못 내보낸 시청자는 죽은 것으로 보고 끊는다. */
         private const val STALL_TIMEOUT_MS = 15_000L
         private const val WATCHDOG_PERIOD_MS = 5_000L
+        private const val WATCHDOG_IDLE_PERIOD_MS = 30_000L
     }
 
     /**
@@ -65,6 +66,15 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
 
         /** MJPEG 시청자가 없을 때도 JPEG 한 장을 만들도록 요청 */
         fun requestFrame()
+
+        /** 시청자가 붙었다. encoder=true 면 H.264 인코더까지 깨운다. */
+        fun requestVideo(encoder: Boolean)
+
+        /** false 면 대기 상태(카메라 꺼짐). 서버는 계속 응답해 원격으로 다시 켤 수 있다. */
+        fun cameraOn(): Boolean
+
+        /** 원격 마이크 음성(μ-law) 조각을 폰 스피커로 재생한다. end 면 말하기 종료. */
+        fun talk(audio: ByteArray, sampleRate: Int, end: Boolean): JSONObject
     }
 
     @Volatile private var serverSocket: ServerSocket? = null
@@ -111,6 +121,14 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
         pool = null
     }
 
+    /** 진행 중인 스트림 연결만 끊는다(카메라를 끌 때). 제어 API 요청은 건드리지 않는다. */
+    fun closeStreams() {
+        for (l in lives) {
+            lives.remove(l)
+            closeQuietly(l.socket)
+        }
+    }
+
     private fun closeQuietly(s: Socket) {
         try {
             s.close()
@@ -121,7 +139,8 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
     private fun watchdogLoop() {
         while (running) {
             try {
-                Thread.sleep(WATCHDOG_PERIOD_MS)
+                // 감시할 스트림이 없으면 굳이 자주 깨어날 이유가 없다.
+                Thread.sleep(if (lives.isEmpty()) WATCHDOG_IDLE_PERIOD_MS else WATCHDOG_PERIOD_MS)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return
@@ -176,7 +195,8 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
                 }
             }
 
-            var body = ""
+            // 본문은 바이트로 받는다. /api/talk 의 음성 조각은 UTF-8 로 해석하면 깨진다.
+            var bodyBytes = ByteArray(0)
             val len = headers["content-length"]?.toIntOrNull() ?: 0
             if (len in 1..1_000_000) {
                 val buf = ByteArray(len)
@@ -186,14 +206,14 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
                     if (n < 0) break
                     read += n
                 }
-                body = String(buf, 0, read, Charsets.UTF_8)
+                bodyBytes = if (read == len) buf else buf.copyOf(read)
             }
 
             val q = rawPath.indexOf('?')
             val path = percentDecode(if (q >= 0) rawPath.substring(0, q) else rawPath)
             val params = parseQuery(if (q >= 0) rawPath.substring(q + 1) else "")
 
-            route(socket, output, method, path, params, headers, body)
+            route(socket, output, method, path, params, headers, bodyBytes)
             output.flush()
         } catch (t: Throwable) {
             // 클라이언트가 먼저 끊는 것은 정상 상황이므로 조용히 넘어간다.
@@ -212,8 +232,9 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
         path: String,
         params: Map<String, String>,
         headers: Map<String, String>,
-        body: String
+        bodyBytes: ByteArray
     ) {
+        val body: String by lazy { String(bodyBytes, Charsets.UTF_8) }
         if (path == "/api/ping") {
             sendJson(out, 200, JSONObject().put("ok", true).put("authRequired", bridge.token().isNotEmpty()))
             return
@@ -229,6 +250,14 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
 
         if (!authorized(params, headers)) {
             sendJson(out, 401, JSONObject().put("error", "인증 토큰이 필요합니다"))
+            return
+        }
+
+        // 대기 상태에서는 프레임이 나올 수 없으니 기다리게 하지 말고 바로 알린다.
+        if ((path == "/stream.mjpeg" || path == "/stream.mp4" || path == "/snapshot.jpg") &&
+            !bridge.cameraOn()
+        ) {
+            sendJson(out, 503, JSONObject().put("error", "카메라가 꺼져 있습니다").put("cameraOn", false))
             return
         }
 
@@ -279,6 +308,18 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
                     }
                 }
                 sendJson(out, 200, bridge.action(name, merged))
+            }
+
+            // 원격 마이크 → 폰 스피커. 본문은 μ-law 조각(0.2초 정도)이고,
+            // ?end=1 은 말하기를 끝냈다는 신호(본문 없음)다.
+            path == "/api/talk" -> {
+                if (method != "POST") {
+                    sendJson(out, 405, JSONObject().put("error", "POST 만 지원합니다")); return
+                }
+                sendJson(
+                    out, 200,
+                    bridge.talk(bodyBytes, params["rate"]?.toIntOrNull() ?: 16000, params["end"] == "1")
+                )
             }
 
             path.startsWith("/api/media/") -> handleMediaApi(out, path, params)
@@ -351,6 +392,8 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
     // ---------------------------------------------------------------- MJPEG
 
     private fun streamMjpeg(socket: Socket, out: OutputStream) {
+        // 인코더는 필요 없지만 촬영 속도는 제값이어야 한다(절전 중이면 올린다).
+        bridge.requestVideo(false)
         socket.soTimeout = 0
         val head = StringBuilder()
             .append("HTTP/1.0 200 OK\r\n")
@@ -404,6 +447,8 @@ class HttpServer(private val ctx: Context, private val bridge: Bridge) {
      * 브라우저는 fetch() 의 ReadableStream 으로 받아 MSE 에 그대로 넣는다.
      */
     private fun streamFmp4(socket: Socket, out: OutputStream) {
+        // 절전으로 인코더를 놓고 있을 수 있다. 먼저 깨우고 기다린다.
+        bridge.requestVideo(true)
         // 인코더가 SPS/PPS 를 내놓기까지 잠깐 기다린다.
         var waited = 0
         while (running && VideoHub.initSegment == null && waited < 6000) {

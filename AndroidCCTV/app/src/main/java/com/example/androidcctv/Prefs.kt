@@ -104,9 +104,40 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("highPerfWifi", false)
         set(v) = sp.edit().putBoolean("highPerfWifi", v).apply()
 
+    /**
+     * 시청자도 녹화도 없을 때 H.264 경로를 풀고 촬영 속도를 낮출지 여부.
+     * 전력에 가장 크게 작용한다. 켜 두면 첫 접속에 1~2초 더 걸린다.
+     */
+    var idleSleep: Boolean
+        get() = sp.getBoolean("idleSleep", true)
+        set(v) = sp.edit().putBoolean("idleSleep", v).apply()
+
+    /** 마지막 시청자가 나간 뒤 절전으로 들어가기까지의 시간(초) */
+    var idleAfterSec: Int
+        get() = sp.getInt("idleAfterSec", 30)
+        set(v) = sp.edit().putInt("idleAfterSec", v.coerceIn(5, 600)).apply()
+
+    /** 말하기 소리 크기 0~100(폰의 미디어 볼륨) */
+    var talkVolume: Int
+        get() = sp.getInt("talkVolume", 80)
+        set(v) = sp.edit().putInt("talkVolume", v.coerceIn(0, 100)).apply()
+
+    /** 원격에서 이 폰 스피커로 말하기 허용 여부 */
+    var talkEnabled: Boolean
+        get() = sp.getBoolean("talkEnabled", true)
+        set(v) = sp.edit().putBoolean("talkEnabled", v).apply()
+
     var autoStart: Boolean
         get() = sp.getBoolean("autoStart", true)
         set(v) = sp.edit().putBoolean("autoStart", v).apply()
+
+    /**
+     * 카메라 켜짐 여부. 원격에서 끄면 서비스와 HTTP 서버는 살려 둔 채 카메라만 멈추고,
+     * 이 값을 기억해 재부팅·서비스 재시작 뒤에도 대기 상태를 유지한다.
+     */
+    var cameraEnabled: Boolean
+        get() = sp.getBoolean("cameraEnabled", true)
+        set(v) = sp.edit().putBoolean("cameraEnabled", v).apply()
 
     /** 마지막으로 사용자가 의도한 실행 상태(부팅 후 자동 복구에 사용) */
     var wasRunning: Boolean

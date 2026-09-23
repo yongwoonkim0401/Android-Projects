@@ -59,7 +59,7 @@ class CameraController(
     private val motion = MotionDetector()
     private val snapshotWanted = AtomicBoolean(false)
 
-    private var provider: ProcessCameraProvider? = null
+    @Volatile private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
     private var preview: Preview? = null
     private var camera: Camera? = null
@@ -84,6 +84,28 @@ class CameraController(
     @Volatile var bound = false; private set
     @Volatile var streamRotation = 0; private set
 
+    /**
+     * start() ~ stop() 사이에만 true. 꺼진 동안 설정 변경으로 rebind() 가 불려도
+     * 카메라를 다시 열지 않게 bind() 가 이 값을 확인한다.
+     */
+    @Volatile var enabled = false; private set
+
+    /**
+     * H.264 경로(Preview→MediaCodec)를 실제로 물릴지 여부.
+     *
+     * 보는 사람도 녹화도 없으면 인코더는 만들어 봐야 전부 버려지는데, 그동안 카메라는
+     * 스트림을 하나 더 내보내고 인코더 블록도 계속 돈다. 그래서 놀 때는 아예 풀고
+     * ImageAnalysis 한 갈래만 남긴다(움직임 감지·스냅샷·MJPEG 는 그대로 된다).
+     * 시청자가 붙거나 녹화를 시작하면 [requestEncoder] 로 다시 물린다.
+     */
+    @Volatile var encoderWanted = false; private set
+
+    /**
+     * 촬영 속도를 설정값 그대로 쓸지 여부. 인코더와 따로 둔다.
+     * MJPEG 시청자는 인코더가 필요 없지만 프레임은 제 속도로 받아야 하기 때문이다.
+     */
+    @Volatile var fullRate = false; private set
+
     /** 실제로 카메라에 요청한 FPS 범위(지원되지 않으면 null) */
     @Volatile var appliedFpsRange: String? = null; private set
 
@@ -94,7 +116,13 @@ class CameraController(
     private var lastMotionSaveAt = 0L
 
     fun start() {
+        enabled = true
         VideoHub.keyFrameRequester = { encoder?.requestKeyFrame() }
+        if (provider != null) {
+            // 대기 상태에서 다시 켜는 경우. stop() 이 main 에 올린 해제 작업 뒤에 실행된다.
+            main.post { bind() }
+            return
+        }
         val future = ProcessCameraProvider.getInstance(ctx)
         future.addListener({
             try {
@@ -108,6 +136,10 @@ class CameraController(
     }
 
     fun stop() {
+        enabled = false
+        // 다시 켤 때는 절전 상태에서 시작한다. 보는 사람이 생기면 그때 깨운다.
+        encoderWanted = false
+        fullRate = false
         stopRecording()
         main.post {
             try {
@@ -116,6 +148,7 @@ class CameraController(
             }
             releaseEncoder()
             bound = false
+            torchOn = false
             camera = null
             analysis = null
             preview = null
@@ -141,10 +174,40 @@ class CameraController(
         snapshotWanted.set(true)
     }
 
+    /** H.264 가 필요해졌다(시청자 접속·녹화 시작). 놀고 있었으면 다시 물린다. */
+    fun requestEncoder() {
+        if (encoderWanted && fullRate) return
+        encoderWanted = true
+        fullRate = true
+        if (enabled) rebind()
+    }
+
+    /** MJPEG·스냅샷 시청자. 인코더는 필요 없지만 촬영 속도는 제값으로 올린다. */
+    fun requestFullRate() {
+        if (fullRate) return
+        fullRate = true
+        if (enabled) rebind()
+    }
+
+    /** 한동안 H.264 를 보는 사람이 없어 인코더 경로를 놓는다. */
+    fun sleepEncoder() {
+        if (!encoderWanted) return
+        encoderWanted = false
+        if (enabled) rebind()
+    }
+
+    /** 아무도 안 봐서 촬영 속도를 감지에 필요한 만큼으로 낮춘다. */
+    fun dropFullRate() {
+        if (!fullRate) return
+        fullRate = false
+        if (enabled) rebind()
+    }
+
     // ------------------------------------------------------------------ 바인딩
 
     private fun bind() {
         val p = provider ?: return
+        if (!enabled) return
         try {
             p.unbindAll()
             releaseEncoder()
@@ -192,10 +255,24 @@ class CameraController(
                 .setTargetRotation(Surface.ROTATION_0)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
 
+            // 이번 바인딩에서 H.264 를 물릴지. 놀 때는 풀어 둔다(전력의 대부분이 여기서 나간다).
+            val wantEncoder = prefs.h264Enabled && (!prefs.idleSleep || encoderWanted)
+
             // 카메라 자체의 촬영 속도를 낮춘다. 센서·ISP·인코더가 함께 덜 돌기 때문에
             // 배터리에 가장 크게 작용한다. 기기가 지원하는 범위 중에서만 고른다.
+            //
+            // 놀고 있을 때는 감지에 필요한 만큼만 돌린다. 어차피 analyze() 도 시청자가
+            // 없으면 5fps 로 줄여 쓰고 있었는데, 그건 이미 찍힌 프레임을 버리는 것이라
+            // 센서·ISP 는 그대로 돌고 있었다. 촬영 속도 자체를 낮춰야 실제로 아낀다.
+            val targetFps = if (wantEncoder || fullRate || !prefs.idleSleep) {
+                prefs.fps
+            } else if (prefs.motionEnabled) {
+                minOf(prefs.fps, 5)
+            } else {
+                minOf(prefs.fps, 2)      // 스냅샷 요청에만 응하면 되는 상태
+            }
             appliedFpsRange = null
-            val fpsRange = pickFpsRange(selector, p, prefs.fps)
+            val fpsRange = pickFpsRange(selector, p, targetFps)
             if (fpsRange != null) {
                 try {
                     Camera2Interop.Extender(iaBuilder).setCaptureRequestOption(
@@ -214,7 +291,7 @@ class CameraController(
             val useCases = ArrayList<UseCase>()
             useCases.add(ia)
 
-            if (prefs.h264Enabled) {
+            if (wantEncoder) {
                 @Suppress("DEPRECATION")
                 val pv = Preview.Builder()
                     .setTargetResolution(target)
@@ -472,6 +549,21 @@ class CameraController(
     fun startRecording(): String? {
         if (recorder != null) return "이미 녹화 중입니다"
         if (!prefs.h264Enabled) return "H.264 스트림이 꺼져 있어 녹화할 수 없습니다"
+        // 절전으로 인코더를 놓고 있었으면 여기서 다시 물리고 준비될 때까지 기다린다.
+        // (HTTP 스레드에서 불리므로 잠깐 막혀도 된다.)
+        if (encoderFormat == null) {
+            requestEncoder()
+            var waited = 0
+            while (encoderFormat == null && waited < 5000) {
+                try {
+                    Thread.sleep(200)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+                waited += 200
+            }
+        }
         val fmt = encoderFormat ?: return "인코더가 준비 중입니다. 몇 초 후 다시 시도하세요."
         val file = storage.newVideoFile()
         val r = Mp4Recorder(file, fmt, streamRotation)

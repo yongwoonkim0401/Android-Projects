@@ -120,6 +120,17 @@
   </div>
 
   <div class="card">
+    <h2>말하기</h2>
+    <button id="bTalk" style="width:100%">🎤 말하기</button>
+    <label class="row"><span>스피커 음량 <i id="vTalkVol">80</i></span>
+      <input type="range" id="fTalkVol" min="0" max="100" step="5">
+    </label>
+    <label class="row"><span>원격 말하기 허용</span><input type="checkbox" id="fTalk"></label>
+    <p class="hint" id="talkHint">켜면 이 기기의 마이크 소리가 CCTV 폰 스피커로 나갑니다(한 방향).
+      다시 누르면 꺼집니다. 음량은 CCTV 폰의 미디어 볼륨을 바꿉니다.</p>
+  </div>
+
+  <div class="card">
     <h2>H.264 스트림</h2>
     <label class="row"><span>H.264 사용 (끄면 MJPEG 만)</span><input type="checkbox" id="fH264"></label>
     <label class="row"><span>비트레이트 <i id="vBitrate">600</i> kbps</span>
@@ -165,8 +176,15 @@
     <label class="row"><span>카메라 실제 FPS 범위</span><span id="vFpsRange">-</span></label>
     <label class="row"><span>인코딩 상태</span><span id="vEncoding">-</span></label>
     <label class="row"><span>고성능 Wi‑Fi 잠금</span><input type="checkbox" id="fWifi"></label>
+    <label class="row"><span>시청자 없으면 절전</span><input type="checkbox" id="fIdle"></label>
+    <label class="row"><span>절전 진입 시간(초) <i id="vIdleAfter">30</i></span>
+      <input type="range" id="fIdleAfter" min="5" max="300" step="5">
+    </label>
     <p class="hint">고성능 Wi‑Fi 잠금은 절전을 꺼서 응답이 빨라지지만 전력을 많이 씁니다.
-      끊김이 잦을 때만 켜세요. 시청자가 없으면 인코딩 처리를 건너뛰어 자동으로 절전합니다.</p>
+      끊김이 잦을 때만 켜세요.<br>
+      <b>시청자 없으면 절전</b>을 켜면 아무도 안 볼 때 H.264 인코더를 아예 풀고 촬영 속도도
+      감지에 필요한 만큼(움직임 감지 5fps · 꺼져 있으면 2fps)으로 낮춥니다. 대신 다시 접속할 때
+      1~2초 더 걸립니다. 녹화·움직임 감지·스냅샷은 그대로 동작합니다.</p>
   </div>
 
   <div class="card">
@@ -202,7 +220,7 @@
     <label class="row"><span>오류</span><span id="vError">없음</span></label>
     <div class="grid" style="margin-top:12px">
       <button id="bLogout">토큰 지우기</button>
-      <button id="bStop" class="danger">CCTV 종료</button>
+      <button id="bStop" class="danger">CCTV 끄기</button>
     </div>
     <p class="hint">외부(LTE)에서 보려면 Tailscale 같은 VPN 을 쓰세요. MJPEG 는 호환용이며
       VLC 등에서는 <code>/stream.mjpeg?token=…</code> 을 그대로 열 수 있습니다.</p>
@@ -315,14 +333,32 @@
     else { m.style.display = 'none'; }
   }
 
-  /** 탭하면 다시 연결되는 안내. 재시도를 완전히 멈춘 상태에서 쓴다. */
-  function msgTapToRetry(text) {
+  /** 탭할 수 있는 안내 문구 */
+  function msgTap(text, onTap) {
     var m = $('camMsg');
     m.textContent = text;
     m.style.display = 'flex';
     m.style.pointerEvents = 'auto';
     m.style.cursor = 'pointer';
-    m.onclick = function () { resume(); };
+    m.onclick = onTap;
+  }
+
+  /** 탭하면 다시 연결되는 안내. 재시도를 완전히 멈춘 상태에서 쓴다. */
+  function msgTapToRetry(text) {
+    msgTap(text, function () { resume(); });
+  }
+
+  // ---- 카메라 켜기/끄기 ----------------------------------------------------
+  // 원격 [CCTV 끄기]는 카메라만 끄고 폰의 서버는 살려 둔다. 그래서 여기서 다시 켤 수 있다.
+  function cameraOff() { return !!state && state.cameraOn === false; }
+
+  function showOff() {
+    msgTap('CCTV 가 꺼져 있습니다\n탭하면 켭니다', function () { turnOn(); });
+  }
+
+  function turnOn() {
+    msg('CCTV 를 켜는 중…');
+    action('start');   // 응답의 status 를 apply() 가 받아 스트림을 다시 연다
   }
 
   function resume() {
@@ -382,6 +418,8 @@
   var givenUp = false;
 
   function retry(why) {
+    // 카메라가 꺼져서 끊긴 것이면 재시도해 봐야 소용없다.
+    if (cameraOff()) { stopStream(); showOff(); return; }
     if (!failStart) failStart = Date.now();
     if (Date.now() - failStart > GIVE_UP_AFTER_MS) {
       givenUp = true;
@@ -405,6 +443,7 @@
   function startStream() {
     stopStream();
     if ($('gate').style.display === 'flex') return;
+    if (cameraOff()) { showOff(); return; }
     if (mode === 'h264') {
       $('vid').style.display = 'block';
       $('cam').style.display = 'none';
@@ -437,7 +476,9 @@
       snapTimer = setTimeout(tick, snapPeriod());
     }
     function tick() {
-      if (mode !== 'snapshot' || document.hidden) { schedule(); return; }
+      if (mode !== 'snapshot') return;
+      // 화면을 안 보고 있으면 타이머를 아예 없앤다. 돌아오면 resume() 이 다시 시작한다.
+      if (document.hidden) { suspended = true; stopStream(); return; }
       cam.onload = function () { msg(''); retryOk(); schedule(); };
       // 실패는 공통 재시도 정책(간격 증가 → 5분 뒤 중단)을 타게 한다.
       cam.onerror = function () { retry('스냅샷'); };
@@ -456,6 +497,7 @@
     msg('H.264 스트림을 여는 중…');
     api('/api/status').then(function (s) {
       apply(s);
+      if (s.cameraOn === false) return;   // apply() 가 꺼짐 안내를 띄운다
       var h = s.stream && s.stream.h264;
       if (!h || !h.enabled) {
         toast('폰에서 H.264 가 꺼져 있어 MJPEG 로 전환합니다');
@@ -463,7 +505,9 @@
         return;
       }
       if (!h.codec) {
+        // 폰이 절전으로 인코더를 놓고 있을 수 있다. 깨워 놓고 다시 확인한다.
         msg('인코더 준비 중… 잠시만 기다려 주세요');
+        post('/api/action/prepare').catch(function () {});
         retryTimer = setTimeout(startStream, 2000);
         return;
       }
@@ -571,7 +615,7 @@
       stopStream();
       msg('절전을 위해 스트림을 중단했습니다 · 화면으로 돌아오면 자동 재개');
     }
-  }, 5000);
+  }, 10000);
 
   // 재생 위치가 뒤로 밀리면 라이브 지점으로 따라붙는다.
   setInterval(function () {
@@ -595,12 +639,41 @@
 
   function apply(s) {
     if (!s) return;
+    var wasOff = cameraOff();
     state = s;
+    var off = s.cameraOn === false;
     var h = (s.stream && s.stream.h264) || {};
     var j = (s.stream && s.stream.mjpeg) || {};
 
-    $('pState').textContent = s.bound ? (h.ready || !h.enabled ? '동작 중' : 'H.264 준비 중') : '카메라 준비 중';
-    $('pState').className = 'pill ' + (s.bound ? 'on' : 'bad');
+    // 켜짐/꺼짐이 바뀌면(이 화면에서 눌렀든, 다른 기기·폰에서 바꿨든) 스트림을 맞춘다.
+    if (off && !wasOff) {
+      stopStream();
+      showOff();
+    } else if (!off && wasOff) {
+      stopStream();
+      retryOk();
+      msg('CCTV 를 켜는 중…');
+      retryTimer = setTimeout(startStream, 1500);   // 카메라 바인딩·인코더 준비 시간
+    }
+
+    if (off) {
+      $('pState').textContent = 'CCTV 꺼짐';
+      $('pState').className = 'pill bad';
+    } else {
+      $('pState').textContent = s.bound ? (h.ready || !h.enabled ? '동작 중' : 'H.264 준비 중') : '카메라 준비 중';
+      $('pState').className = 'pill ' + (s.bound ? 'on' : 'bad');
+    }
+    // 말하기는 카메라와 무관하므로 대기 상태에서도 쓸 수 있다. 폰에서 끈 경우만 잠근다.
+    if (!talkBlocked()) {
+      var talkOff = !!(s.talk && s.talk.enabled === false);
+      $('bTalk').disabled = talkOff;
+      if (talkOff && talk) stopTalk();
+    }
+    $('bStop').textContent = off ? 'CCTV 켜기' : 'CCTV 끄기';
+    $('bStop').className = off ? 'on' : 'danger';
+    $('bSnap').disabled = off;
+    $('bRestart').disabled = off;
+    $('bReload').disabled = off;
     $('pRate').textContent = mode === 'snapshot'
       ? (snapPeriod() / 1000) + '초 간격'
       : mode === 'h264'
@@ -617,13 +690,13 @@
 
     $('bTorch').textContent = s.torch.on ? '플래시 끄기' : '플래시 켜기';
     $('bTorch').className = s.torch.on ? 'on' : '';
-    $('bTorch').disabled = !s.torch.available;
+    $('bTorch').disabled = off || !s.torch.available;
     $('bLens').textContent = s.lens === 'front' ? '후면으로 전환' : '전면으로 전환';
     $('bRec').textContent = s.recording.active
       ? '녹화 중지 (' + fmtTime(s.recording.elapsed) + ' / ' + s.recording.sizeMb + 'MB)'
       : '녹화 시작';
     $('bRec').className = s.recording.active ? 'on' : 'danger';
-    $('bRec').disabled = !h.enabled;
+    $('bRec').disabled = off || !h.enabled;
     $('bMirror').className = s.mirror ? 'on' : '';
 
     // H.264 는 좌우 반전을 픽셀에 넣지 않으므로 표시할 때 뒤집는다.
@@ -636,6 +709,12 @@
       $('fRotation').value = s.rotation;
       $('fH264').checked = !!h.enabled;
       $('fWifi').checked = !!(s.power && s.power.highPerfWifi);
+      $('fIdle').checked = !(s.power && s.power.idleSleep === false);
+      var ia = (s.power && s.power.idleAfterSec) || 30;
+      $('fIdleAfter').value = ia; $('vIdleAfter').textContent = ia;
+      $('fTalk').checked = !(s.talk && s.talk.enabled === false);
+      var tv = s.talk && s.talk.volume != null ? s.talk.volume : 80;
+      $('fTalkVol').value = tv; $('vTalkVol').textContent = tv;
       $('fBitrate').value = h.bitrateKbps; $('vBitrate').textContent = h.bitrateKbps;
       $('fKey').value = h.keyInterval; $('vKey').textContent = h.keyInterval;
       $('fMotion').checked = !!m.enabled;
@@ -645,7 +724,9 @@
     }
     var pw = s.power || {};
     $('vFpsRange').textContent = pw.fpsRange ? pw.fpsRange + ' fps' : '기기 미지원(제한 없음)';
-    $('vEncoding').textContent = pw.encoding ? '전송 중' : '절전 (시청자 없음)';
+    $('vEncoding').textContent = off ? '카메라 꺼짐'
+      : pw.encoding ? '전송 중'
+        : pw.idle ? '절전 중 (인코더 꺼짐)' : '대기 (시청자 없음)';
     $('vKbps').textContent = h.kbps ? h.kbps + ' kbps (' + Math.round(h.kbps / 8) + ' KB/s)' : '-';
     // 파일 목록은 개수가 실제로 바뀌었을 때만 다시 받는다.
     // 주기적으로 새로 그리면 썸네일 수십 장을 계속 다시 내려받게 된다.
@@ -680,6 +761,10 @@
    */
   function pollDelay() {
     if (pollFails > 0) return Math.min(30000, 2000 * Math.pow(2, pollFails));
+    if (cameraOff()) return 10000;   // 꺼진 동안은 켜졌는지만 가끔 확인
+    // 영상이 흐르고 있으면 화면 자체가 살아 있다는 증거다. 상태(배터리·kbps 표시)는
+    // 조금 늦게 갱신돼도 되므로 두드리는 횟수를 줄인다.
+    if (mode === 'h264' && live && !live.stopped) return 4000;
     if (mode === 'snapshot') return Math.max(5000, snapPeriod());
     return 2000;
   }
@@ -737,6 +822,160 @@
     post('/api/media/' + mediaType + '/clear').then(function () { toast('삭제됨'); loadFiles(); });
   };
 
+  // ---- 말하기(이 기기 마이크 → CCTV 폰 스피커) ----------------------------
+  /*
+   * 한 방향이다. CCTV 폰의 마이크는 쓰지 않는다.
+   *
+   * 브라우저에서 마이크를 받아 16kHz 모노로 줄이고 8bit μ-law(G.711)로 바꿔
+   * 0.2초마다 POST /api/talk 로 보낸다. 폰은 PCM 으로 풀어 AudioTrack 에 넣는다.
+   * 코덱(Opus/AAC)을 쓰면 폰에서 디코더를 물려야 하는데, μ-law 는 양쪽 모두
+   * 수십 줄이면 되고 지연도 거의 없다. 16KB/s(128kbps)라 영상보다 가볍다.
+   *
+   * 마이크는 브라우저 보안 정책상 HTTPS 나 localhost 에서만 열린다.
+   * http://192.168.x.x 로 열면 버튼이 잠긴다(아래 talkBlocked 참고).
+   */
+  var TALK_RATE = 16000;
+  var TALK_SEND_MS = 200;
+  var talk = null;
+
+  function talkBlocked() {
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) return '';
+    if (!window.isSecureContext && location.protocol === 'http:') {
+      return 'HTTPS 에서만 마이크를 쓸 수 있습니다 (크롬 플래그에 이 주소 등록 또는 HTTPS 터널)';
+    }
+    return '이 브라우저는 마이크 입력을 지원하지 않습니다';
+  }
+
+  /** PCM16 한 샘플 → μ-law 1바이트 (ITU-T G.711) */
+  function ulawFromPcm(s) {
+    var BIAS = 0x84, CLIP = 32635;
+    var sign = (s >> 8) & 0x80;
+    if (sign) s = -s;
+    if (s > CLIP) s = CLIP;
+    s += BIAS;
+    var exp = 7;
+    for (var mask = 0x4000; (s & mask) === 0 && exp > 0; exp--, mask >>= 1) {}
+    var mantissa = (s >> (exp + 3)) & 0x0F;
+    return (~(sign | (exp << 4) | mantissa)) & 0xFF;
+  }
+
+  function talkUi(on) {
+    var b = $('bTalk');
+    b.textContent = on ? '🔴 말하는 중 · 끄기' : '🎤 말하기';
+    b.className = on ? 'on' : '';
+  }
+
+  function startTalk() {
+    if (talk) return;
+    var why = talkBlocked();
+    if (why) { toast(why); return; }
+    if (state && state.talk && state.talk.enabled === false) {
+      toast('폰에서 말하기가 꺼져 있습니다'); return;
+    }
+    talk = { stopped: false, stream: null, ctx: null, queue: [], sending: false, timer: null, acc: [] };
+    talkUi(true);
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    }).then(function (stream) {
+      if (!talk || talk.stopped) { stopTracks(stream); return; }
+      talk.stream = stream;
+      openTalkGraph(stream);
+    }).catch(function (e) {
+      toast('마이크를 쓸 수 없습니다: ' + (e && e.name ? e.name : e));
+      stopTalk();
+    });
+  }
+
+  function stopTracks(stream) {
+    try {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+    } catch (e) {}
+  }
+
+  function openTalkGraph(stream) {
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    var ctx = new Ctx();
+    talk.ctx = ctx;
+    // 자동재생 정책 때문에 새 AudioContext 는 멈춘 채로 만들어진다(특히 iOS).
+    // 깨우지 않으면 아래 처리 노드가 한 번도 돌지 않아 소리가 안 나간다.
+    if (ctx.state === 'suspended' && ctx.resume) {
+      ctx.resume().catch(function () {});
+    }
+    var src = ctx.createMediaStreamSource(stream);
+    // ScriptProcessor 는 구식이지만 사파리·구형 브라우저까지 그대로 돈다.
+    var node = ctx.createScriptProcessor(2048, 1, 1);
+    // 처리 노드는 destination 에 닿아야 도는 브라우저가 있다. 소리는 0으로 죽인다
+    // (스피커로 되돌리면 그대로 하울링이 난다).
+    var mute = ctx.createGain();
+    mute.gain.value = 0;
+
+    var ratio = ctx.sampleRate / TALK_RATE;
+    node.onaudioprocess = function (e) {
+      if (!talk || talk.stopped) return;
+      var input = e.inputBuffer.getChannelData(0);
+      var outLen = Math.floor(input.length / ratio);
+      for (var i = 0; i < outLen; i++) {
+        // 구간 평균으로 줄인다. 그냥 건너뛰면 고음이 접혀 잡음이 된다.
+        var from = Math.floor(i * ratio), to = Math.floor((i + 1) * ratio);
+        var sum = 0, n = 0;
+        for (var j = from; j < to && j < input.length; j++) { sum += input[j]; n++; }
+        var v = n ? sum / n : 0;
+        if (v > 1) v = 1; else if (v < -1) v = -1;
+        talk.acc.push(ulawFromPcm(v * 32767 | 0));
+      }
+    };
+    src.connect(node);
+    node.connect(mute);
+    mute.connect(ctx.destination);
+    talk.node = node;
+    talk.src = src;
+    talk.timer = setInterval(flushTalk, TALK_SEND_MS);
+  }
+
+  function flushTalk() {
+    if (!talk || talk.stopped || !talk.acc.length) return;
+    talk.queue.push(new Uint8Array(talk.acc));
+    talk.acc.length = 0;
+    // 회선이 느려 밀리면 오래된 조각부터 버린다. 붙잡고 있어 봐야 계속 늦게 들릴 뿐이다.
+    while (talk.queue.length > 5) talk.queue.shift();
+    pumpTalk();
+  }
+
+  function pumpTalk() {
+    if (!talk || talk.sending || !talk.queue.length) return;
+    var buf = talk.queue.shift();
+    talk.sending = true;
+    // 순서가 중요해서 한 번에 하나씩만 보낸다.
+    fetch(withToken('/api/talk') + '&rate=' + TALK_RATE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf
+    }).then(function (r) {
+      return r.json();
+    }).then(function (r) {
+      if (r && r.error) { toast(r.error); stopTalk(); }
+    }).catch(function () {
+      // 한 조각 실패는 넘어간다. 계속 끊기면 다음 상태 조회가 알려 준다.
+    }).then(function () {
+      if (talk) { talk.sending = false; pumpTalk(); }
+    });
+  }
+
+  function stopTalk() {
+    if (!talk) return;
+    var t = talk;
+    talk = null;
+    t.stopped = true;
+    if (t.timer) clearInterval(t.timer);
+    try { if (t.node) { t.node.onaudioprocess = null; t.node.disconnect(); } } catch (e) {}
+    try { if (t.src) t.src.disconnect(); } catch (e) {}
+    try { if (t.ctx) t.ctx.close(); } catch (e) {}
+    if (t.stream) stopTracks(t.stream);
+    talkUi(false);
+    // 남아 있는 소리를 버리고 폰이 스피커를 놓게 한다.
+    fetch(withToken('/api/talk') + '&end=1', { method: 'POST' }).catch(function () {});
+  }
+
   // ---- 버튼 ---------------------------------------------------------------
   $('mH264').onclick = function () { setMode('h264'); };
   $('mMjpeg').onclick = function () { setMode('mjpeg'); };
@@ -763,14 +1002,35 @@
     action('restart').then(function () { setTimeout(startStream, 2000); });
   };
   $('bStop').onclick = function () {
-    if (confirm('폰에서 CCTV 서비스를 종료합니다. 계속할까요?')) action('stop');
+    if (cameraOff()) { turnOn(); return; }
+    if (confirm('카메라를 끕니다.\n폰의 서버는 계속 켜져 있어 이 화면에서 다시 켤 수 있습니다. 계속할까요?')) {
+      action('stop');
+    }
   };
   $('bLogout').onclick = function () { stopStream(); localStorage.removeItem('cctv_token'); gate(true); };
+
+  // 눌러서 켜고, 다시 눌러서 끈다.
+  (function () {
+    var b = $('bTalk');
+    b.onclick = function () {
+      if (talk) stopTalk(); else startTalk();
+    };
+    // 켜 둔 채로 탭을 벗어나거나 창을 닫으면 마이크를 놓는다(켜진 줄 모르고 두는 것을 막는다).
+    window.addEventListener('pagehide', stopTalk);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) stopTalk(); });
+    var why = talkBlocked();
+    if (why) {
+      b.disabled = true;
+      $('talkHint').textContent = why + '. 폰 스피커로 말하려면 보안 연결로 접속하세요.';
+    }
+  })();
 
   $('fRes').onchange = function () { config({ resolution: this.value }, true); };
   $('fRotation').onchange = function () { config({ rotation: parseInt(this.value, 10) }); };
   $('fH264').onchange = function () { config({ h264Enabled: this.checked }, true); };
   $('fWifi').onchange = function () { config({ highPerfWifi: this.checked }); };
+  $('fTalk').onchange = function () { config({ talkEnabled: this.checked }); };
+  $('fIdle').onchange = function () { config({ idleSleep: this.checked }); };
   $('fMotion').onchange = function () { config({ motionEnabled: this.checked }); };
   $('fSaveShot').onchange = function () { config({ motionSaveShot: this.checked }); };
 
@@ -789,6 +1049,8 @@
   slider('fKey', 'vKey', 'keyInterval', true);
   slider('fSens', 'vSens', 'motionSensitivity');
   slider('fCool', 'vCool', 'motionCooldown');
+  slider('fTalkVol', 'vTalkVol', 'talkVolume');
+  slider('fIdleAfter', 'vIdleAfter', 'idleAfterSec');
 
   // ---- 시작 ---------------------------------------------------------------
   $('snapSec').value = String(snapPeriod() / 1000);
