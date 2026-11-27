@@ -79,10 +79,15 @@ class KeyboardLayoutTest {
     fun `스페이스바 양옆은 2단으로 쌓인다`() {
         for (layer in Layer.values()) {
             val bottom = rows(layer).last()
+            // Shift와 백스페이스가 윗단에 있다. 슬롯 0만 레이어에 따라 다른데, Shift가 아무
+            // 일도 하지 않는 자판에서는 Shift 대신 `@`가 온다.
             assertEquals(
                 "$layer 의 윗단",
-                listOf("@", ":", "/", "?", "!"),
-                bottom.keys.filter { it.subRow == 0 }.map { it.label },
+                listOf(
+                    if (layer.isText) KeyCode.SHIFT else '@'.code,
+                    ':'.code, '/'.code, '?'.code, KeyCode.BACKSPACE,
+                ),
+                bottom.keys.filter { it.subRow == 0 }.map { it.code },
             )
             // 윗단과 아랫단은 짝이 맞아야 한다 (스페이스바만 단이 없음)
             assertEquals(
@@ -231,13 +236,51 @@ class KeyboardLayoutTest {
         )
     }
 
+    /**
+     * 페이지는 언제나 네 줄이다(그래야 스페이스바가 안 움직인다). 설정 개수가 4의 배수가 아니면
+     * 마지막 페이지 끝이 빈 줄로 채워지는데, 빈 줄은 **거기에만** 와야 한다 — 중간에 끼면 구멍이다.
+     */
     @Test
-    fun `설정 패널은 페이지마다 네 줄을 꽉 채운다`() {
+    fun `설정 패널은 페이지마다 네 줄이고 빈 줄은 맨 끝에만 온다`() {
         assertEquals(KeyboardLayouts.TEXT_ROWS.toInt(), KeyboardSettings.ROWS)
-        // 빈 줄이 생기면 페이지에 구멍이 뚫린다
-        assertEquals(0, KeyboardSettings.SPECS.size % KeyboardSettings.ROWS)
-        assertEquals(KeyboardSettings.SPECS.size / KeyboardSettings.ROWS, KeyboardSettings.pageCount)
         assertEquals(KeyboardSettings.pageCount, KeyboardSettings.PAGE_NAMES.size)
+
+        val labels = (0 until KeyboardSettings.pageCount).flatMap { page ->
+            val rows = KeyboardLayouts
+                .rowsFor(Layer.SETTINGS, config, Layer.LETTERS, null, null, 0, page)
+                .drop(1).dropLast(1)
+            assertEquals("$page 쪽의 줄 수", KeyboardSettings.ROWS, rows.size)
+            rows.map { row -> row.keys.first().takeIf { it.code == KeyCode.LABEL }?.label }
+        }
+        assertEquals(KeyboardSettings.SPECS.map { it.name }, labels.takeWhile { it != null })
+        assertTrue("빈 줄 뒤에 설정이 다시 나온다", labels.dropWhile { it != null }.all { it == null })
+    }
+
+    @Test
+    fun `백스페이스 줄 높이는 반을 기본으로 양쪽 모두 움직일 수 있다`() {
+        val spec = KeyboardSettings.SPECS.first { it.name == "백스페이스 줄" }
+        assertEquals(0.5f, KeyboardConfig().flankTopRatio, 0.001f)
+        assertEquals("50%", spec.valueOf(config))
+        assertEquals(0.55f, spec.stepped(config, 1).flankTopRatio, 0.001f)
+        assertEquals(0.45f, spec.stepped(config, -1).flankTopRatio, 0.001f)
+        // 양 끝을 넘으면 아랫줄(⏎)이 20dp 아래로 내려가므로 거기서 멈춘다
+        assertEquals(0.65f, spec.stepped(config, 100).flankTopRatio, 0.001f)
+        assertEquals(0.35f, spec.stepped(config, -100).flankTopRatio, 0.001f)
+    }
+
+    @Test
+    fun `백스페이스 줄 높이를 바꿔도 스페이스바는 그대로다`() {
+        val taller = config.copy(flankTopRatio = 0.65f)
+        for (layer in Layer.values()) {
+            val before = rows(layer).last()
+            val after = KeyboardLayouts.rowsFor(layer, taller, Layer.LETTERS, null).drop(1).last()
+            assertEquals("$layer 아랫줄 높이", before.heightWeight, after.heightWeight, 0.001f)
+            assertEquals(
+                "$layer 스페이스바 폭",
+                before.keys.first { it.code == KeyCode.SPACE }.width,
+                after.keys.first { it.code == KeyCode.SPACE }.width, 0.001f,
+            )
+        }
     }
 
     @Test
@@ -261,7 +304,8 @@ class KeyboardLayoutTest {
             .drop(1).dropLast(1)
             .map { it.keys.first().label }
         assertEquals(
-            KeyboardSettings.SPECS.drop(KeyboardSettings.ROWS).map { it.name },
+            KeyboardSettings.SPECS.drop(KeyboardSettings.ROWS).take(KeyboardSettings.ROWS)
+                .map { it.name },
             second,
         )
     }
@@ -309,6 +353,34 @@ class KeyboardLayoutTest {
         }
         assertEquals(-1, KeyCode.settingIndex(KeyCode.NONE))
         assertEquals(-1, KeyCode.settingIndex(KeyCode.BACKSPACE))
+    }
+
+    /**
+     * 백스페이스가 어느 레이어에나 **정확히 하나**. 윗단으로 올라온 뒤 기호 자판과 팔레트에는
+     * 원래 자리의 것이 함께 남아 두 개가 될 수 있었다. 둘이면 하나는 반드시 죽은 자리다.
+     */
+    @Test
+    fun `백스페이스는 레이어마다 하나씩만 있다`() {
+        for (layer in Layer.values()) {
+            val all = rows(layer).flatMap { it.keys }
+            assertEquals(
+                "$layer 의 백스페이스 개수",
+                1, all.count { it.code == KeyCode.BACKSPACE },
+            )
+            assertEquals(
+                "$layer 의 Shift 개수",
+                if (layer.isText) 1 else 0, all.count { it.code == KeyCode.SHIFT },
+            )
+        }
+    }
+
+    @Test
+    fun `셋째 줄 양 끝은 Shift·백스페이스가 내준 자리다`() {
+        for (layer in listOf(Layer.LETTERS, Layer.HANGUL)) {
+            val third = rows(layer)[3].keys
+            assertEquals("$layer 셋째 줄 왼쪽 끝", '@'.code, third.first().code)
+            assertEquals("$layer 셋째 줄 오른쪽 끝", '!'.code, third.last().code)
+        }
     }
 
     @Test

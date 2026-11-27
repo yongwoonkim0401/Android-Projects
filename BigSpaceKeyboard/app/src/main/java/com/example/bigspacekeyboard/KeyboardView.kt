@@ -380,8 +380,14 @@ class KeyboardView @JvmOverloads constructor(
                     x = columnRight
                 }
 
-                val bandHeight = if (key.subRow == null) rowHeight else rowHeight / 2f
-                val bandTop = top + if (key.subRow == 1) rowHeight / 2f else 0f
+                // The upper tier (⇧ … ⌫) takes the configured share, the lower one the rest.
+                val upper = rowHeight * config.flankTopRatio
+                val bandHeight = when (key.subRow) {
+                    null -> rowHeight
+                    0 -> upper
+                    else -> rowHeight - upper
+                }
+                val bandTop = top + if (key.subRow == 1) upper else 0f
                 // Stacked keys sit closer together than full-height keys do.
                 val verticalGap = if (key.subRow == null) keyGap else keyGap * 0.5f
 

@@ -26,6 +26,8 @@
     <string name="hint_on_keyboard_panel">키보드 맨 윗줄 오른쪽 끝의 ⚙ 버튼을 누르면, 쓰던 화면을 벗어나지 않고 키보드 위에서 바로 이 값들을 조절할 수 있습니다. 스페이스바를 키우면 진짜 스페이스바가 그 자리에서 같이 커집니다. 같은 버튼을 길게 누르면 이 화면이 열립니다.</string>
     <string name="label_space_width">스페이스바 폭: %1$.1f칸 · 아랫줄의 %2$d%%</string>
     <string name="label_space_height">스페이스바 높이: 기본 키의 %.1f배</string>
+    <string name="label_flank_top">백스페이스 줄 높이: %1$d%% · ⇧ ⌫ 약 %2$d dp / ⏎ 약 %3$d dp</string>
+    <string name="hint_flank_top">스페이스바 옆 두 줄이 높이를 나눠 갖습니다. 윗줄(⇧ ⌫)을 키우면 그만큼 아랫줄(?123 한/영 , . ⏎)이 낮아지고, 스페이스바는 그대로입니다. 둘 다 키우려면 스페이스바 높이를 올리세요.</string>
     <string name="label_key_height">키 높이: 정사각형의 %1$.2f배 · 약 %2$d dp</string>
     <string name="label_total_height">키보드 전체 높이: 약 %d dp</string>
     <string name="label_hint_size">모서리 기호 힌트 크기: 키 높이의 %d%%</string>

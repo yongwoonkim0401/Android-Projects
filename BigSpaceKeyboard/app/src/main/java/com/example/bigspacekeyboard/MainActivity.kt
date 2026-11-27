@@ -107,6 +107,7 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
     private fun setUpControls() = with(binding) {
         spaceWidthSlider.clearOnChangeListeners()
         spaceHeightSlider.clearOnChangeListeners()
+        flankTopSlider.clearOnChangeListeners()
         keyHeightSlider.clearOnChangeListeners()
         hintSizeSlider.clearOnChangeListeners()
         vibrateSlider.clearOnChangeListeners()
@@ -118,6 +119,8 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
             .coerceIn(40, 80).let { (it / 5) * 5 }.toFloat()
         spaceHeightSlider.value =
             (config.spaceHeightWeight * 10f).roundToInt().coerceIn(10, 22).toFloat()
+        flankTopSlider.value = (config.flankTopRatio * 100f).roundToInt()
+            .coerceIn(35, 65).let { ((it + 2) / 5) * 5 }.toFloat()
         keyHeightSlider.value = (config.keyHeightRatio * 100f).roundToInt()
             .coerceIn(80, 140).let { (it / 5) * 5 }.toFloat()
 
@@ -140,6 +143,9 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
         }
         spaceHeightSlider.addOnChangeListener { _, value, _ ->
             update(config.copy(spaceHeightWeight = value / 10f))
+        }
+        flankTopSlider.addOnChangeListener { _, value, _ ->
+            update(config.copy(flankTopRatio = value / 100f))
         }
         keyHeightSlider.addOnChangeListener { _, value, _ ->
             update(config.copy(keyHeightRatio = value / 100f))
@@ -186,6 +192,15 @@ class MainActivity : AppCompatActivity(), KeyboardView.OnKeyboardActionListener 
             getString(R.string.label_space_width, config.spaceWidthUnits, config.spaceWidthPercent)
         binding.spaceHeightLabel.text =
             getString(R.string.label_space_height, config.spaceHeightWeight)
+        // The two tiers in dp, so the trade is visible: what the backspace row gains, Enter loses.
+        val bottomRowDp = keyHeightDp() * config.spaceHeightWeight
+        val upperDp = bottomRowDp * config.flankTopRatio
+        binding.flankTopLabel.text = getString(
+            R.string.label_flank_top,
+            (config.flankTopRatio * 100f).roundToInt(),
+            upperDp.roundToInt(),
+            (bottomRowDp - upperDp).roundToInt(),
+        )
         binding.keyHeightLabel.text = getString(
             R.string.label_key_height, config.keyHeightRatio, keyHeightDp().roundToInt()
         )

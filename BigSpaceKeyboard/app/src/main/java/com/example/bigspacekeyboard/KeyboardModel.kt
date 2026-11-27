@@ -140,6 +140,12 @@ data class KeyboardConfig(
     val spaceWidthUnits: Float = 6f,
     val spaceHeightWeight: Float = 1.6f,
     /**
+     * How the bottom row's height is shared between the two tiers beside the space bar: the
+     * fraction the upper tier gets (`⇧ : / ? ⌫`), the rest going to the lower one (`?123 … ⏎`).
+     * Only the flanks move; the space bar fills the whole row whatever this is.
+     */
+    val flankTopRatio: Float = 0.5f,
+    /**
      * Corner long-press hint height, as a fraction of the key. 0 hides the hints; anything the
      * settings screen offers below that stays large enough to actually read.
      */
@@ -259,10 +265,22 @@ object KeyboardSettings {
             "백스페이스 속도", stops(0.5f, 2f, 0.25f), { "${(it * 100f).roundToInt()}%" },
             { it.repeatSpeed }, { c, v -> c.copy(repeatSpeed = v) },
         ),
+        // Last rather than beside the other sizes, so the first two pages stay exactly where
+        // the hand already knows them to be.
+        SettingSpec(
+            "백스페이스 줄", FLANK_TOP_STOPS, ::percent,
+            { it.flankTopRatio }, { c, v -> c.copy(flankTopRatio = v) },
+        ),
     )
 
+    /**
+     * Share of the bottom row the backspace tier may take. Past either end the other tier drops
+     * under about 20dp at the default size, and ⏎ is down there.
+     */
+    val FLANK_TOP_STOPS: List<Float> get() = stops(0.35f, 0.65f, 0.05f)
+
     /** Page names, shown on the space bar the way the symbol pad shows its category. */
-    val PAGE_NAMES = listOf("키 크기", "반응")
+    val PAGE_NAMES = listOf("키 크기", "반응", "스페이스바 옆")
 
     val pageCount: Int get() = (SPECS.size + ROWS - 1) / ROWS
 
@@ -365,18 +383,22 @@ object KeyboardLayouts {
      * fills all of it, so it is the one obviously over-sized target.
      *
      * The tall space bar leaves vertical room on either side, which would otherwise be padding.
-     * Each flanking column is split into two: [TOP_LEFT]/[TOP_RIGHT] punctuation above, the
-     * layer's own keys below.
+     * Each flanking column is split into two: [topLeft]/[TOP_RIGHT] above, the layer's own keys
+     * below. The lower right tier is the same on every layer, so it is not a parameter.
      *
      * The flanking columns always add up to [LEFT_UNITS] and [RIGHT_UNITS], whatever layer is
      * showing, so the space bar never moves or changes size when the layer changes. Muscle memory
      * for the one key this keyboard exists to protect stays intact.
      */
-    private fun bottomRow(config: KeyboardConfig, left: List<Key>, right: List<Key>) = KeyRow(
+    private fun bottomRow(
+        config: KeyboardConfig,
+        left: List<Key>,
+        shift: Boolean = false,
+    ) = KeyRow(
         heightWeight = config.spaceHeightWeight,
-        keys = stackColumns(TOP_LEFT, left) +
+        keys = stackColumns(topLeft(shift), left) +
             Key(KeyCode.SPACE, width = config.spaceWidthUnits, style = KeyStyle.SPACE) +
-            stackColumns(TOP_RIGHT, right)
+            stackColumns(TOP_RIGHT, BOTTOM_RIGHT)
     )
 
     /** Interleaves the two sub-rows column by column; each column's width comes from [bottom]. */
@@ -384,19 +406,32 @@ object KeyboardLayouts {
         listOf(top[i].copy(width = key.width, subRow = 0), key.copy(subRow = 1))
     }
 
-    private val TOP_LEFT = listOf(
-        Key('@'.code, "@"),
-        Key(':'.code, ":"),
-        Key('/'.code, "/"),
-    )
+    /**
+     * Upper tier of the flanks. **Shift and backspace live here**, not at the ends of the third
+     * row, because the sides of the space bar are the easiest places on the keyboard to reach —
+     * the thumb is already there. `@` and `!`, which used to sit here, moved to the row ends that
+     * Shift and backspace gave up: they are typed perhaps once in a thousand characters, so they
+     * are the right things to make harder.
+     *
+     * Slot 0 is Shift only on the layers where Shift does something. Nothing on the symbol layer
+     * or the palettes has a shifted form, so there it stays `@` — a key that lights up and
+     * changes nothing is worse than a redundant one.
+     */
+    private fun topLeft(shift: Boolean) =
+        listOf(if (shift) shiftKey() else Key('@'.code, "@")) + TOP_LEFT_TAIL
 
-    private val TOP_RIGHT = listOf(
-        Key('?'.code, "?"),
-        Key('!'.code, "!"),
-    )
+    private val TOP_LEFT_TAIL = listOf(Key(':'.code, ":"), Key('/'.code, "/"))
 
-    // ? and ! have their own keys above, so these two stay exactly what they say they are.
-    private fun punctuationRight() = listOf(
+    private val TOP_RIGHT = listOf(Key('?'.code, "?"), backspaceKey())
+
+    /**
+     * Lower tier of the right flank, identical on every layer — the palettes and the settings
+     * panel used to put backspace here, and it is in the tier above now.
+     *
+     * `.` and `,` carry no long-press symbol: `?` is directly above this key, so a hold would add
+     * nothing that is not already one tap away.
+     */
+    private val BOTTOM_RIGHT = listOf(
         Key('.'.code, ".", width = 1f),
         Key(KeyCode.ENTER, width = 1.5f, style = KeyStyle.ACCENT),
     )
@@ -464,8 +499,12 @@ object KeyboardLayouts {
             numberRow(),
             KeyRow(letters("qwertyuiop", ROW1_SYMBOLS)),
             KeyRow(letters("asdfghjkl", ROW2_SYMBOLS), sideGap = 0.5f),
-            KeyRow(listOf(shiftKey()) + letters("zxcvbnm", ROW3_SYMBOLS) + backspaceKey()),
-            bottomRow(config, textBottomLeft(), punctuationRight()),
+            KeyRow(
+                listOf(Key('@'.code, "@", width = 1.5f)) +
+                    letters("zxcvbnm", ROW3_SYMBOLS) +
+                    Key('!'.code, "!", width = 1.5f)
+            ),
+            bottomRow(config, textBottomLeft(), shift = true),
         )
 
         // 8 keys a row instead of 10, so every key is wider than on the Latin layer. ㅑㅕㅛㅠㅒㅖ
@@ -476,20 +515,22 @@ object KeyboardLayouts {
             KeyRow(jamo("ㅂㅈㄷㄱㅅㅗㅐㅔ", "ㅃㅉㄸㄲㅆㅛㅒㅖ", ROW1_SYMBOLS, HANGUL_KEY_WIDTH)),
             KeyRow(jamo("ㅁㄴㅇㄹㅎㅓㅏㅣ", "     ㅕㅑ", ROW2_SYMBOLS, HANGUL_KEY_WIDTH)),
             KeyRow(
-                listOf(shiftKey(HANGUL_KEY_WIDTH)) +
+                listOf(Key('@'.code, "@", width = HANGUL_KEY_WIDTH)) +
                     jamo("ㅋㅌㅊㅍㅜㅡ", "    ㅠ", ROW3_SYMBOLS, HANGUL_KEY_WIDTH) +
-                    backspaceKey(HANGUL_KEY_WIDTH)
+                    Key('!'.code, "!", width = HANGUL_KEY_WIDTH)
             ),
-            bottomRow(config, textBottomLeft(), punctuationRight()),
+            bottomRow(config, textBottomLeft(), shift = true),
         )
 
         Layer.SYMBOLS -> listOf(
             KeyRow(letters("1234567890")),
             KeyRow(letters("@#\$₩%&-+()")),
             KeyRow(letters("=_[]<>{}\\|")),
+            // Backspace used to end this row; it is on the flank now, and the slot it left goes
+            // to the one everyday symbol this layer was missing.
             KeyRow(
                 listOf(Key(KeyCode.TO_PAD, "기호", width = 1.5f, style = KeyStyle.FUNCTION)) +
-                    letters("*\"':;!?") + backspaceKey()
+                    letters("*\"':;!?") + Key('~'.code, "~", width = 1.5f)
             ),
             bottomRow(
                 config,
@@ -498,7 +539,6 @@ object KeyboardLayouts {
                     Key(KeyCode.LANGUAGE, "한/영", width = 1.25f, style = KeyStyle.FUNCTION),
                     Key(','.code, ",", width = 1f),
                 ),
-                punctuationRight(),
             ),
         )
 
@@ -546,10 +586,6 @@ object KeyboardLayouts {
                 Key(KeyCode.PAGE_PREV, "◀", width = 1.125f, style = KeyStyle.FUNCTION),
                 Key(KeyCode.PAGE_NEXT, "▶", width = 1.125f, style = KeyStyle.FUNCTION),
             ),
-            listOf(
-                backspaceKey(width = 1f),
-                Key(KeyCode.ENTER, width = 1.5f, style = KeyStyle.ACCENT),
-            ),
         )
     }
 
@@ -586,10 +622,6 @@ object KeyboardLayouts {
                 // are few enough of them that holding would just overshoot.
                 Key(KeyCode.PAGE_PREV, "◀", width = 1.125f, style = KeyStyle.FUNCTION),
                 Key(KeyCode.PAGE_NEXT, "▶", width = 1.125f, style = KeyStyle.FUNCTION),
-            ),
-            listOf(
-                backspaceKey(width = 1f),
-                Key(KeyCode.ENTER, width = 1.5f, style = KeyStyle.ACCENT),
             ),
         )
     }

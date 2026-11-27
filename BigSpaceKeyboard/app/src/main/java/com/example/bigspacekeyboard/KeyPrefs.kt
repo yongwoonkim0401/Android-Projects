@@ -9,6 +9,7 @@ object KeyPrefs {
     private const val KEY_HEIGHT = "key_height_ratio"
     private const val SPACE_WIDTH = "space_width_units"
     private const val SPACE_HEIGHT = "space_height_weight"
+    private const val FLANK_TOP = "flank_top_ratio"
     private const val HINT_SIZE = "hint_size_ratio"
     private const val PREVIEW = "preview_enabled"
     private const val SOUND = "sound_volume"
@@ -33,6 +34,7 @@ object KeyPrefs {
             keyHeightRatio = p.getFloat(KEY_HEIGHT, defaults.keyHeightRatio),
             spaceWidthUnits = p.getFloat(SPACE_WIDTH, defaults.spaceWidthUnits),
             spaceHeightWeight = p.getFloat(SPACE_HEIGHT, defaults.spaceHeightWeight),
+            flankTopRatio = p.getFloat(FLANK_TOP, defaults.flankTopRatio),
             hintSizeRatio = p.getFloat(HINT_SIZE, defaults.hintSizeRatio),
             previewEnabled = p.getBoolean(PREVIEW, defaults.previewEnabled),
             soundVolume = p.getFloat(SOUND, defaults.soundVolume),
@@ -50,6 +52,7 @@ object KeyPrefs {
             .putFloat(KEY_HEIGHT, config.keyHeightRatio)
             .putFloat(SPACE_WIDTH, config.spaceWidthUnits)
             .putFloat(SPACE_HEIGHT, config.spaceHeightWeight)
+            .putFloat(FLANK_TOP, config.flankTopRatio)
             .putFloat(HINT_SIZE, config.hintSizeRatio)
             .putBoolean(PREVIEW, config.previewEnabled)
             .putFloat(SOUND, config.soundVolume)
