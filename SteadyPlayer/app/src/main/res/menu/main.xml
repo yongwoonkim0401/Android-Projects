@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_play_folder"
+        android:icon="@drawable/ic_action_play"
+        android:title="@string/menu_play_folder"
+        android:visible="false"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_shuffle_folder"
+        android:title="@string/menu_shuffle_folder"
+        android:visible="false"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_battery_saver"
+        android:checkable="true"
+        android:title="@string/menu_battery_saver" />
+    <item
+        android:id="@+id/action_memory"
+        android:title="@string/menu_memory" />
+    <item
+        android:id="@+id/action_refresh"
+        android:title="@string/menu_refresh" />
+</menu>

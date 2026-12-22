@@ -1,0 +1,8 @@
+<resources>
+    <color name="ic_launcher_background">#263238</color>
+    <color name="accent">#FF7043</color>
+    <color name="panel">#1E272C</color>
+    <color name="panel_text">#ECEFF1</color>
+    <color name="panel_subtext">#90A4AE</color>
+    <color name="playing_highlight">#33FF7043</color>
+</resources>

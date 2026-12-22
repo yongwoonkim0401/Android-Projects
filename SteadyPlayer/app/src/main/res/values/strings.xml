@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">SteadyPlayer</string>
+    <string name="tab_audio">음악</string>
+    <string name="tab_video">동영상</string>
+    <string name="nothing_playing">재생 중인 곡 없음</string>
+    <string name="need_permission_audio">음악 파일을 읽으려면 \'음악 및 오디오\' 권한이 필요합니다.\n여기를 눌러 허용하세요.</string>
+    <string name="need_permission_video">동영상 파일을 읽으려면 \'사진 및 동영상\' 권한이 필요합니다.\n여기를 눌러 허용하세요.</string>
+    <string name="video_partial_banner">동영상 접근이 \'일부만 허용\'이라 직접 고른 동영상만 보입니다. 여기를 눌러 \'모두 허용\'을 선택하세요.</string>
+    <string name="load_failed">목록을 읽지 못했습니다.\n%1$s</string>
+    <string name="empty_audio">음악 파일이 없습니다</string>
+    <string name="empty_video">동영상 파일이 없습니다</string>
+    <string name="all_audio">모든 음악</string>
+    <string name="all_video">모든 동영상</string>
+    <string name="folder_count">폴더 %1$d개 전체</string>
+    <string name="unit_audio">곡</string>
+    <string name="unit_video">개</string>
+    <string name="menu_play_folder">이 폴더 전체 재생</string>
+    <string name="menu_pause">일시정지</string>
+    <string name="menu_resume">재생</string>
+    <string name="ctl_shuffle">셔플</string>
+    <string name="ctl_prev">이전 곡</string>
+    <string name="ctl_next">다음 곡</string>
+    <string name="ctl_repeat">반복</string>
+    <string name="state_playing">▶ 재생 중</string>
+    <string name="state_buffering">⏳ 준비 중</string>
+    <string name="state_paused">❚❚ 일시정지</string>
+    <string name="state_stopped">■ 정지</string>
+    <string name="state_ended">■ 재생 끝</string>
+    <string name="menu_shuffle_folder">이 폴더 셔플 재생</string>
+    <string name="menu_battery_saver">배터리 절약 (하드웨어 디코딩)</string>
+    <string name="battery_saver_on">배터리 절약 켬: 지원되는 기기에서는 오디오 칩이 직접 디코딩하고 CPU는 잠듭니다</string>
+    <string name="battery_saver_off">배터리 절약 끔: CPU가 디코딩합니다 (일부 기기에서 하드웨어 디코딩이 불안정할 때 사용)</string>
+    <string name="menu_memory">메모리 버퍼 설정</string>
+    <string name="menu_refresh">목록 새로고침</string>
+    <string name="memory_dialog_title">RAM 미리읽기 캐시 크기</string>
+    <string name="memory_dialog_msg">곡 파일 전체를 RAM에 올려두고 재생합니다. 클수록 저장소가 바빠도 끊김이 적지만 메모리를 더 씁니다.\n이 기기 앱 힙 한도: %1$d MB</string>
+</resources>
